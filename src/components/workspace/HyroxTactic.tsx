@@ -549,6 +549,10 @@ export function HyroxPublicView({ hyrox, team, callTime, dayNote }: { hyrox: Hyr
   // Break tables are indexed by shift — only show those whose shift still exists
   const breakHas = (si: number) =>
     si < shifts.length && Object.values(breaks[si]?.rows || {}).some((list) => list.some(nonEmptyBreak));
+  // Station's breaks live in the break-schedule matrix below — the station
+  // table points there instead of listing times (avoids double display).
+  const matrixCovered = (si: number, station: string) =>
+    (breaks[si]?.rows?.[normStation(station)] || []).some(nonEmptyBreak);
   const maxP = Math.max(0, ...groups.map((g) => g.photographers.length));
   const teamSet = new Set(team || []);
   const chip = (v: string, cls: string) =>
@@ -652,11 +656,13 @@ export function HyroxPublicView({ hyrox, team, callTime, dayNote }: { hyrox: Hyr
                       ) : <span className="opacity-40">—</span>}
                     </td>
                     <td className="border border-slate-900 px-3 py-2 font-bold whitespace-nowrap">
-                      {(st.breaks || []).length
-                        ? (st.breaks as HyroxBreakRange[]).map((b, i) => (
-                            <div key={i}>{fmtT(b.start)} – {fmtT(b.end)}</div>
-                          ))
-                        : <span className="font-normal opacity-40">—</span>}
+                      {matrixCovered(si, st.station)
+                        ? <span className="text-[10px] font-semibold text-slate-500 whitespace-normal">See break schedule below</span>
+                        : (st.breaks || []).length
+                          ? (st.breaks as HyroxBreakRange[]).map((b, i) => (
+                              <div key={i}>{fmtT(b.start)} – {fmtT(b.end)}</div>
+                            ))
+                          : <span className="font-normal opacity-40">—</span>}
                     </td>
                     <td className="border border-slate-900 px-3 py-2">
                       {st.cover.length ? (
@@ -749,8 +755,15 @@ export function HyroxPublicView({ hyrox, team, callTime, dayNote }: { hyrox: Hyr
                         </div>
                       </div>
                     )}
-                    {/* Break row — one line per break, aligned times */}
-                    {breakList.length > 0 && (
+                    {/* Break row — one line per break, aligned times; matrix-covered stations point below */}
+                    {matrixCovered(si, st.station) ? (
+                      <div className="flex items-start gap-2.5 px-3 py-2">
+                        <span className="w-11 shrink-0 pt-0.5 text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                          Break
+                        </span>
+                        <span className="pt-0.5 text-[11px] font-semibold text-slate-500">See break schedule below</span>
+                      </div>
+                    ) : breakList.length > 0 && (
                       <div className="flex items-start gap-2.5 px-3 py-2">
                         <span className="w-11 shrink-0 pt-0.5 text-[9px] font-bold uppercase tracking-wider text-slate-400">
                           Break
