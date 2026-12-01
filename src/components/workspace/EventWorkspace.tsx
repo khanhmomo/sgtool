@@ -76,7 +76,8 @@ export default function EventWorkspace({
     try {
       const saved = localStorage.getItem(`tl-tab-${initial.id}`);
       const t = TABS.find((x) => x.id === saved)?.id as TabId;
-      if (t && t !== tab) setTabState(t);
+      // deferred — restoring persisted UI state is not render-critical
+      if (t) queueMicrotask(() => setTabState((cur) => (t !== cur ? t : cur)));
     } catch {}
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

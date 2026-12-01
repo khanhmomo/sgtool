@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button, Card, CardHeader, Field, Input, Notice, Select } from "@/components/ui";
 
 const EVENT_TYPES = [
-  "IRONMAN", "IRONMAN 70.3", "Obstacle Race", "Marathon", "Trail Run", "HYROX",
+  "IRONMAN", "IRONMAN 70.3", "Obstacle Race", "Marathon", "Trail Run", "HYROX", "HYROX Youngstars",
   "Fitness Indoor", "Bike Race",
 ];
 

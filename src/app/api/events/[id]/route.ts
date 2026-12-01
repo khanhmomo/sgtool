@@ -176,6 +176,13 @@ export async function PATCH(req: Request, ctx: Ctx) {
   if (Object.keys(update).length) {
     await Event.updateOne({ _id: id }, update, arrayFilters.length ? { arrayFilters } : {});
   }
+  // hyrox is Mixed with a null default — fresh events have no array at all, and
+  // $push/positional writes fail on non-array fields. Initialize to [] first;
+  // the `hyrox: null` filter matches only null/missing, so concurrent editors
+  // can't clobber an already-initialized array.
+  if (pushes.some((p) => p.field === "hyrox") && !Array.isArray(event.hyrox)) {
+    await Event.updateOne({ _id: id, hyrox: null }, { $set: { hyrox: [] } });
+  }
   // 2) Added days — push only if the day key still doesn't exist server-side.
   // The filter guards the race where two editors create the same day at once:
   // the slower push simply matches nothing instead of duplicating the day.

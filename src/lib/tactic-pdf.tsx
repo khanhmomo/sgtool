@@ -72,8 +72,12 @@ const gpsLabel = (mapLink?: string) => {
 };
 
 const stationOrder = ["skierg", "sled push", "sled pull", "burpees", "rowing", "farmers carry", "sandbag lunges", "wall ball", "finish", "hero wall", "ls arch"];
+// Youngstars variants occupy the same positions as their adult counterparts
+const youngstarsOrder = ["skierg", "sled push", "sled pull/sled drag", "burpees", "row", "farmers carry", "lunges/lunges with sandbag", "wall ball squat/wall ball", "finish", "hero wall", "ls arch"];
 const stationNum = (n: string) => {
-  const i = stationOrder.indexOf(normStation(n).toLowerCase());
+  const nn = normStation(n).toLowerCase();
+  let i = stationOrder.indexOf(nn);
+  if (i < 0) i = youngstarsOrder.indexOf(nn);
   return i >= 0 && i < 8 ? `${i + 1}. ` : "";
 };
 
