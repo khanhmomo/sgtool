@@ -4,6 +4,10 @@ import type { NextAuthConfig } from "next-auth";
 export const authConfig = {
   session: { strategy: "jwt" },
   pages: { signIn: "/login" },
+  // Required on platforms Auth.js can't auto-detect (Tencent EdgeOne, self-hosted).
+  // Harmless on Vercel. Without it every /api/auth/* request fails with the
+  // generic "server configuration" error.
+  trustHost: true,
   providers: [],
   callbacks: {
     authorized({ auth, request }) {
