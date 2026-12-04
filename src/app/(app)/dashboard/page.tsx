@@ -17,7 +17,10 @@ export default async function DashboardPage() {
   const acronym = (session.user as { acronym?: string }).acronym || "";
 
   await connectDB();
-  const events = (await Event.find({ $or: [{ ownerId: session.user.id }, { teamLeaders: session.user.id }] }).sort({ date: -1 }).lean()).map(
+  // Cards only — project the few fields they render (see events/page.tsx)
+  const CARD_FIELDS =
+    "name type date endDate location country status ownerId ownerAcronym teamLeaders photographers shareSlug";
+  const events = (await Event.find({ $or: [{ ownerId: session.user.id }, { teamLeaders: session.user.id }] }).select(CARD_FIELDS).sort({ date: -1 }).lean()).map(
     serializeEvent
   );
 

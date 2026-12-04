@@ -55,8 +55,14 @@ export default async function EventsPage(props: {
       )
     : [];
 
+  // List view only renders cards — project just the fields they use. Full
+  // documents carry embedded tactic/hyrox arrays that can be hundreds of KB
+  // each, which blows serverless timeouts on high-latency networks.
+  const CARD_FIELDS =
+    "name type date endDate location country status ownerId ownerAcronym teamLeaders photographers shareSlug";
   const [events, statusRows] = await Promise.all([
     Event.find(filter)
+      .select(CARD_FIELDS)
       .sort({ date: sort === "asc" ? 1 : -1 })
       .lean(),
     Event.aggregate<{ _id: EventStatus; n: number }>([
