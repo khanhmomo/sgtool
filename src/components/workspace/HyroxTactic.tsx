@@ -993,7 +993,21 @@ const dateRange = (start: string, end: string) => dateRangeYmd(start, end, 60);
 const buildHyroxDays = (event: TabProps["event"]): HyroxDayPlan[] => {
   const stations = stationsFor(event.type);
   const range = dateRange(event.date.slice(0, 10), (event.endDate || "").slice(0, 10));
-  const saved = (event.hyrox || []).map((d) => d.date).filter(Boolean);
+  const inRange = new Set(range);
+  // A "skeleton" day was never touched — no assignments/notes/callTime and the
+  // tactic is byte-identical to the default template. Skeletons OUTSIDE the
+  // event range are hidden: they only exist because the event dates were once
+  // wrong and a save persisted the whole generated range. Days with real
+  // content always stay visible (starred as outside-range), so nothing is lost.
+  const freshJSON = JSON.stringify(normTactic(defaultTactic(stations), stations));
+  const isSkeleton = (sd: HyroxDayPlan) =>
+    !sd.published &&
+    !(sd.note || "").trim() &&
+    !(sd.callTime || "").trim() &&
+    JSON.stringify(normTactic(sd.tactic || defaultTactic(stations), stations)) === freshJSON;
+  const saved = (event.hyrox || [])
+    .filter((d) => d.date && (inRange.has(d.date) || !isSkeleton(d as HyroxDayPlan)))
+    .map((d) => d.date);
   const dates = [...range, ...saved];
   const unique = [...new Set(dates)].sort();
   // Undated event: still provide one working day (date "") so drops/edits
