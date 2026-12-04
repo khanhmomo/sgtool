@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import mongoose from "mongoose";
+import mongoose, { type Connection } from "mongoose";
 
 // Diagnostic endpoint — answers "can this runtime reach MongoDB at all?"
 // Uses a FRESH connection (not the cached app one) with a short timeout so
@@ -10,7 +10,7 @@ export async function GET() {
     return NextResponse.json({ ok: false, stage: "config", error: "MONGODB_URI is not set" });
   }
   const started = Date.now();
-  let conn: typeof mongoose | null = null;
+  let conn: Connection | null = null;
   try {
     conn = await mongoose.createConnection(uri, {
       serverSelectionTimeoutMS: 6000,
@@ -18,7 +18,7 @@ export async function GET() {
       socketTimeoutMS: 6000,
       bufferCommands: false,
     }).asPromise();
-    const admin = conn.db.admin();
+    const admin = conn.db!.admin();
     const ping = await admin.ping();
     return NextResponse.json({
       ok: true,
