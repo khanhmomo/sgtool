@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { slugify } from "@/lib/utils";
@@ -6,6 +7,26 @@ import { loadExampleSections } from "@/lib/example";
 import ExampleGallery from "./ExampleGallery";
 
 export const dynamic = "force-dynamic";
+
+export async function generateMetadata(props: { params: Promise<{ type: string }> }): Promise<Metadata> {
+  const { type } = await props.params;
+  const label = type.replace(/-/g, " ");
+  return {
+    title: `Into Sportograf — ${label}`,
+    description: "understanding on what we're doing",
+    openGraph: {
+      title: `Into Sportograf — ${label}`,
+      description: "understanding on what we're doing",
+      images: ["/logo.png"],
+    },
+    twitter: {
+      card: "summary",
+      title: `Into Sportograf — ${label}`,
+      description: "understanding on what we're doing",
+      images: ["/logo.png"],
+    },
+  };
+}
 
 /** Public per-type gallery — full description + every reference photo. */
 export default async function ExampleTypePage(props: { params: Promise<{ type: string }> }) {

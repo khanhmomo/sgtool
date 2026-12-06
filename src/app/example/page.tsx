@@ -1,8 +1,25 @@
 import Link from "next/link";
+import type { Metadata } from "next";
 import { bestofThumb } from "@/lib/bestof";
 import { loadExampleSections } from "@/lib/example";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Into Sportograf",
+  description: "understanding on what we're doing",
+  openGraph: {
+    title: "Into Sportograf",
+    description: "understanding on what we're doing",
+    images: ["/logo.png"],
+  },
+  twitter: {
+    card: "summary",
+    title: "Into Sportograf",
+    description: "understanding on what we're doing",
+    images: ["/logo.png"],
+  },
+};
 
 /** Public index — pick an event type to see what great coverage looks like. */
 export default async function ExampleIndex() {

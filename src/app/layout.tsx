@@ -16,6 +16,13 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  // Resolves relative OG image paths (e.g. /logo.png) to absolute URLs —
+  // VERCEL_URL on Vercel, AUTH_URL elsewhere, production domain as fallback.
+  metadataBase: new URL(
+    process.env.VERCEL_URL
+      ? `https://${process.env.VERCEL_URL}`
+      : process.env.AUTH_URL || "https://sgtool.ktprod.com"
+  ),
   title: "Sportograf TL Tool",
   description: "One event. One source of truth. Sportograf Team Leader operations platform.",
 };
