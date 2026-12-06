@@ -11,13 +11,13 @@ export const metadata: Metadata = {
   openGraph: {
     title: "Into Sportograf",
     description: "understanding on what we're doing",
-    images: ["/logo.png"],
+    images: ["https://www.sportograf.com/images/sg-logo-new-no-text.png"],
   },
   twitter: {
     card: "summary",
     title: "Into Sportograf",
     description: "understanding on what we're doing",
-    images: ["/logo.png"],
+    images: ["https://www.sportograf.com/images/sg-logo-new-no-text.png"],
   },
 };
 
