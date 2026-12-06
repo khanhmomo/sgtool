@@ -17,6 +17,7 @@ import {
   BookOpen,
   ChevronDown,
   Menu,
+  Star,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -52,7 +53,12 @@ export default function AppShell({
 
   const menuItems =
     user.role === "admin"
-      ? [...MENU_NAV.slice(0, -1), { href: "/accounts", label: "Accounts", icon: UserCog }, MENU_NAV[MENU_NAV.length - 1]]
+      ? [
+          ...MENU_NAV.slice(0, -1),
+          { href: "/preference", label: "Preference", icon: Star },
+          { href: "/accounts", label: "Accounts", icon: UserCog },
+          MENU_NAV[MENU_NAV.length - 1],
+        ]
       : MENU_NAV;
 
   // Close the menu on outside click (desktop dropdown), Escape, or navigation

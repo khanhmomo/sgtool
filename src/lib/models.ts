@@ -110,7 +110,20 @@ const FileSchema = new Schema(
 );
 FileSchema.index({ filename: "text", description: "text" });
 
+const PreferenceSchema = new Schema(
+  {
+    // One document per event type — the curated "what good photos look like"
+    // reference shown publicly at /example.
+    type: { type: String, required: true, unique: true },
+    description: { type: String, default: "" },
+    // links[i]: { url, link, images[] } — images resolved at save time via fetchBestof
+    links: { type: [Schema.Types.Mixed], default: [] },
+  },
+  { timestamps: true }
+);
+
 export const User = mongoose.models.User || mongoose.model("User", UserSchema);
 export const Event = mongoose.models.Event || mongoose.model("Event", EventSchema);
 export const Template = mongoose.models.Template || mongoose.model("Template", TemplateSchema);
 export const FileDoc = mongoose.models.FileDoc || mongoose.model("FileDoc", FileSchema);
+export const Preference = mongoose.models.Preference || mongoose.model("Preference", PreferenceSchema);
