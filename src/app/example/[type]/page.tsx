@@ -39,6 +39,8 @@ export default async function ExampleTypePage(props: { params: Promise<{ type: s
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <header className="border-b border-slate-800 px-4 py-6 sm:px-8">
         <div className="mx-auto max-w-6xl">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="https://www.sportograf.com/images/sg-logo-new-no-text.png" alt="Sportograf logo" className="mb-2 h-8 w-auto rounded" />
           <Link
             href="/example"
             className="flex w-fit items-center gap-1.5 text-xs font-semibold text-slate-400 hover:text-white"
