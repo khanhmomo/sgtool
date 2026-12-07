@@ -47,6 +47,29 @@ export async function PATCH(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
+  // Acronym is the person identifier across the whole system (tactic assignments
+  // use it as their stored value) — a photographer without one can never be
+  // assigned anywhere. Non-Sportograf events often have no real acronyms, so
+  // derive initials from the name here at the single write chokepoint.
+  if (Array.isArray(body.photographers)) {
+    const taken = new Set<string>();
+    for (const p of body.photographers as Record<string, unknown>[]) {
+      const acr = String(p?.acronym || "").trim();
+      if (acr) { taken.add(acr.toUpperCase()); }
+    }
+    body.photographers = (body.photographers as Record<string, unknown>[]).map((p) => {
+      if (String(p?.acronym || "").trim()) return p;
+      const words = String(p?.name || "").trim().split(/\s+/).filter(Boolean);
+      if (!words.length) return p;
+      let base = words.map((w) => [...w][0]).join("").toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
+      if (!base) base = "P";
+      let acr = base;
+      for (let n = 2; taken.has(acr); n++) acr = `${base}${n}`;
+      taken.add(acr);
+      return { ...p, acronym: acr, acronymAuto: true };
+    });
+  }
+
   // Resolve async/non-merge inputs ONCE, outside the retry loop
   let bestof: unknown;
   const hasBestof = body.bestofUrl !== undefined;

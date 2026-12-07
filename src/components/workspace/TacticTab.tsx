@@ -979,7 +979,7 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
                             <option value="">— unassigned —</option>
                             {event.photographers.map((p) => (
                               <option key={p.id} value={p.acronym}>
-                                {p.acronym} — {p.name}
+                                {p.acronymAuto ? p.name : `${p.acronym} — ${p.name}`}
                               </option>
                             ))}
                           </Select>
@@ -1034,7 +1034,7 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
                                                 }}
                                                 className="h-3.5 w-3.5 accent-blue-600"
                                               />
-                                              <span className="font-bold">{p.acronym}</span>
+                                              {!p.acronymAuto && <span className="font-bold">{p.acronym}</span>}
                                               <span className="truncate text-slate-500">{p.name}</span>
                                             </label>
                                           );

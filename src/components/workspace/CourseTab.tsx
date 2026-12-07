@@ -18,6 +18,8 @@ import {
   ListChecks,
   CircleAlert,
   ImagePlus,
+  ChevronDown,
+  ChevronRight,
 } from "lucide-react";
 import {
   Badge,
@@ -58,6 +60,7 @@ type EditingPosition = Position & { __isNew?: boolean; latText?: string; lngText
 export default function CourseTab({ event, patch, saving }: TabProps) {
   const [positions, setPositions] = useLiveState<Position[]>(event.positions);
   const [preSpots, setPreSpots] = useLiveState<PreSpot[]>(event.preSpots || []);
+  const [chartOpen, setChartOpen] = useState(true);
   const [course, setCourse] = useLiveState(event.course);
   const [editing, setEditing] = useState<EditingPosition | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -667,16 +670,28 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
               </p>
               {/* Elevation profile per course — only for legs whose GPX had <ele> */}
               {legs.some((l) => l.points.some((p) => p.ele !== undefined)) && (
-                <div className="mt-3 space-y-2">
-                  {legs.map((l, i) => (
-                    <ElevationChart
-                      key={i}
-                      name={l.name}
-                      color={l.color || SPOT_COLORS[i % SPOT_COLORS.length]}
-                      points={l.points}
-                      onHover={setHoverPt}
-                    />
-                  ))}
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    onClick={() => setChartOpen((o) => !o)}
+                    className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800"
+                  >
+                    {chartOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    Elevation charts {chartOpen ? "" : "(collapsed)"}
+                  </button>
+                  {chartOpen && (
+                    <div className="space-y-2">
+                      {legs.map((l, i) => (
+                        <ElevationChart
+                          key={i}
+                          name={l.name}
+                          color={l.color || SPOT_COLORS[i % SPOT_COLORS.length]}
+                          points={l.points}
+                          onHover={setHoverPt}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </>
@@ -762,6 +777,29 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
                 ) : (
                   <Badge className="border-slate-200 bg-slate-50 text-slate-500">draft</Badge>
                 )}
+                {p.lat !== null && p.lng !== null && legs.length > 0 && (() => {
+                  const an = analyzePosition(legs, p.lat, p.lng);
+                  if (!an?.candidates?.length) return null;
+                  const byLeg = new Map<string, number[]>();
+                  for (const c of an.candidates) {
+                    const arr = byLeg.get(c.legName) || [];
+                    arr.push(c.km);
+                    byLeg.set(c.legName, arr);
+                  }
+                  return (
+                    <div className="basis-full pl-1 text-[11px] leading-4 text-slate-400">
+                      {[...byLeg.entries()].map(([n, ks]) => {
+                        const uniq = [...new Set(ks.map((k) => +k.toFixed(1)))].sort((a, b) => a - b);
+                        return (
+                          <div key={n}>
+                            <span className="font-semibold text-slate-500">{n} map:</span>{" "}
+                            {uniq.map((k) => `${k} km`).join(" / ")}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
                 <div className="flex items-center gap-1">
                   {p.lat !== null && p.lng !== null && (
                     <button

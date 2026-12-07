@@ -195,8 +195,11 @@ export default function TeamTab({ event, patch }: TabProps) {
               className="grid items-center gap-2 rounded-md border border-slate-200 bg-slate-50/50 p-2 sm:grid-cols-[80px_1fr_130px_1fr_140px_140px_auto]"
             >
               <Input
-                value={p.acronym}
-                onChange={(e) => update(i, "acronym", e.target.value.toUpperCase())}
+                value={p.acronymAuto ? "" : p.acronym}
+                onChange={(e) => {
+                  const v = e.target.value.toUpperCase();
+                  setTeam((t) => t.map((x, j) => (j === i ? { ...x, acronym: v, acronymAuto: false } : x)));
+                }}
                 placeholder="AKT"
                 className="h-8 text-xs font-bold uppercase"
                 maxLength={6}

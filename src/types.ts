@@ -77,6 +77,9 @@ export interface Contact {
 export interface Photographer {
   id: string;
   acronym: string;
+  /** true when the acronym was auto-derived (non-Sportograf teams) — hide it in
+   *  the UI; it's only an internal assignment key until a real acronym is typed */
+  acronymAuto?: boolean;
   name: string;
   phone: string;
   email: string;

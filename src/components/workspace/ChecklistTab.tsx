@@ -77,7 +77,7 @@ export default function ChecklistTab({ event, patch }: TabProps) {
     if (!title || groups.some((g) => g.title === title)) return;
     const items = event.photographers.map((p) => ({
       id: uid(),
-      text: `${p.acronym || p.name}${p.name && p.name !== p.acronym ? ` — ${p.name}` : ""}`,
+      text: `${(p.acronymAuto ? "" : p.acronym) || p.name}${p.name && p.name !== (p.acronymAuto ? "" : p.acronym) && (p.acronymAuto ? "" : p.acronym) ? ` — ${p.name}` : ""}`,
       done: false,
     }));
     setCardName("");

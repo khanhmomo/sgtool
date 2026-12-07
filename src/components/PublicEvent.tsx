@@ -746,7 +746,7 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
               {event.photographers.map((p) => (
                 <div key={p.id} className="flex items-center gap-2.5 rounded-md border border-slate-200 px-3 py-2">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[10px] font-bold text-white">
-                    {p.acronym}
+                    {(p.acronymAuto ? "" : p.acronym) || (p.name || "?").trim()[0] || "?"}
                   </span>
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold text-slate-900">{p.name || p.acronym}</p>

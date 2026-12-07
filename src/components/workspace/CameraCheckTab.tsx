@@ -149,8 +149,8 @@ export default function CameraCheckTab({ event }: TabProps) {
               </button>
               <div className="min-w-0">
                 <p className="text-sm font-bold text-slate-900">
-                  {p.acronym || p.name}
-                  {p.name && p.name !== p.acronym && <span className="ml-1.5 font-normal text-slate-500">{p.name}</span>}
+                  {(p.acronymAuto ? "" : p.acronym) || p.name}
+                  {!!(p.acronymAuto ? "" : p.acronym) && p.name && p.name !== p.acronym && <span className="ml-1.5 font-normal text-slate-500">{p.name}</span>}
                 </p>
                 {p.role && <p className="truncate text-[11px] text-slate-400">{p.role}</p>}
               </div>

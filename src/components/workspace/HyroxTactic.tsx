@@ -243,7 +243,7 @@ export function StationFitTable({ photographers, withEquipment, fillCells }: { p
               <tr key={p.id}>
                 <td className="border border-slate-200 px-1.5 py-1 whitespace-nowrap font-bold text-slate-900">
                   <span className="inline-flex items-center gap-1">
-                    {p.acronym || p.name}
+                    {(p.acronymAuto ? "" : p.acronym) || p.name}
                     {withEquipment && (
                       <button
                         type="button"
@@ -298,7 +298,7 @@ export function StationFitTable({ photographers, withEquipment, fillCells }: { p
             <div className="mb-3 flex items-start justify-between">
               <div>
                 <p className="text-sm font-bold text-slate-900">{viewP.name || viewP.acronym}</p>
-                <p className="text-xs text-slate-500">{[viewP.acronym, viewP.role].filter(Boolean).join(" · ")}</p>
+                <p className="text-xs text-slate-500">{[(viewP.acronymAuto ? "" : viewP.acronym), viewP.role].filter(Boolean).join(" · ")}</p>
               </div>
               <button type="button" onClick={() => setViewP(null)} className="rounded p-1 text-slate-400 hover:bg-slate-100">
                 <X size={16} />
