@@ -478,8 +478,13 @@ export default function TutorialPage() {
             <H>Duplicate-station alert</H>
             <Ul>
               <li>
-                A sidebar warns when the same team member is assigned to the same
-                station on multiple days — LS crew and cover never alert.
+                Yellow: the same team member shoots the same station in both shifts
+                of one day.
+              </li>
+              <li>Red: the same station repeats on consecutive days.</li>
+              <li>
+                Orange: the same station repeats on multiple non-consecutive days —
+                LS crew and cover never alert.
               </li>
             </Ul>
             <H>Fitness Indoor</H>
