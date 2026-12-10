@@ -1592,6 +1592,13 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
         (!event.endDate || dt <= event.endDate.slice(0, 10))
     )
     .sort();
+  const fmtAlertDays = (dates: string[]) =>
+    `Day: ${dates
+      .map((dt) => {
+        const n = inRangeDates.indexOf(dt);
+        return n >= 0 ? `${n + 1}` : "?";
+      })
+      .join(", ")}`;
 
   return (
     <div className="mx-auto max-w-[1600px] space-y-4">
@@ -2354,8 +2361,8 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
                               : "on non-consecutive days"}
                           <span className={cn("block", style.detail)}>
                             {a.rule === "sameDay"
-                              ? `${fmtDate(a.dates[0])} — ${(a.shifts || []).map((si) => `Shift ${si + 1}`).join(" + ")}`
-                              : a.dates.map((d) => fmtDate(d)).join(a.rule === "consecutive" ? " → " : " · ")}
+                              ? `${fmtAlertDays(a.dates)} — ${(a.shifts || []).map((si) => `Shift ${si + 1}`).join(" + ")}`
+                              : fmtAlertDays(a.dates)}
                           </span>
                         </li>
                       ))}

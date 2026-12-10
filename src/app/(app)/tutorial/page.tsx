@@ -481,7 +481,7 @@ export default function TutorialPage() {
                 Yellow: the same team member shoots the same station in both shifts
                 of one day.
               </li>
-              <li>Red: the same station repeats on consecutive days.</li>
+              <li>Red: the same station repeats for two or more consecutive days.</li>
               <li>
                 Orange: the same station repeats on multiple non-consecutive days —
                 LS crew and cover never alert.
