@@ -1277,7 +1277,7 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
   // tap a cell to drop it. Reuses dragSrcRef + dropName for move/dedupe.
   type CellSrc = { si: number; sti: number; key: "photographers" | "cover" | "ls" };
   const [picked, setPicked] = useState<{ name: string; src: CellSrc | null } | null>(null);
-  const [fitOpen, setFitOpen] = useState(true);
+  const [fitOpen, setFitOpen] = useState(false);
   const sameSrc = (a: CellSrc | null, b: CellSrc | null) =>
     a?.si === b?.si && a?.sti === b?.sti && a?.key === b?.key;
   const tapPick = (name: string, src: CellSrc | null) =>
@@ -1585,6 +1585,31 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
           </button>
         </div>
       )}
+      {/* Day note — same editor style as the briefing */}
+      <Card>
+        <CardHeader
+          title={`Day note — ${fmtDate(activeDate)}`}
+          icon={<AlarmClock size={15} className="text-blue-600" />}
+        />
+        <div className="px-4 pb-4">
+          <Textarea
+            rows={4}
+            value={day?.note || ""}
+            onChange={(e) => setDayNote(e.target.value)}
+            placeholder={"# Day note\n\n- Meet 08:00 at the east gate…\n- Lunch 12:00–13:00…"}
+            className="font-mono text-xs"
+          />
+          <p className="mt-1.5 text-xs text-slate-400">
+            Supports # headings, - bullets, **bold**, [links](url). Shown on the photographer page for this day.
+          </p>
+          {day?.note?.trim() && (
+            <div className="mt-3 rounded-md border border-slate-100 bg-slate-50 p-3">
+              <Markdown text={day.note} />
+            </div>
+          )}
+        </div>
+      </Card>
+
       {/* Station fit — is each photographer's kit right for each station? */}
       <Card>
         <CardHeader
@@ -1898,31 +1923,6 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
         </div>
       </Card>
       )}
-
-      {/* Day note — same editor style as the briefing */}
-      <Card>
-        <CardHeader
-          title={`Day note — ${fmtDate(activeDate)}`}
-          icon={<AlarmClock size={15} className="text-blue-600" />}
-        />
-        <div className="px-4 pb-4">
-          <Textarea
-            rows={4}
-            value={day?.note || ""}
-            onChange={(e) => setDayNote(e.target.value)}
-            placeholder={"# Day note\n\n- Meet 08:00 at the east gate…\n- Lunch 12:00–13:00…"}
-            className="font-mono text-xs"
-          />
-          <p className="mt-1.5 text-xs text-slate-400">
-            Supports # headings, - bullets, **bold**, [links](url). Shown on the photographer page for this day.
-          </p>
-          {day?.note?.trim() && (
-            <div className="mt-3 rounded-md border border-slate-100 bg-slate-50 p-3">
-              <Markdown text={day.note} />
-            </div>
-          )}
-        </div>
-      </Card>
 
       {/* Fullscreen break-schedule editor — station picker + line-per-break list */}
       {breakEdit !== null && (() => {

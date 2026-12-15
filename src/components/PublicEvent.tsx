@@ -192,6 +192,9 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
   const [reqState, setReqState] = useState<"idle" | "sending" | "sent" | "error">("idle");
   const [clockOpen, setClockOpen] = useState(false);
   const [ccStep, setCcStep] = useState<"gate" | "form" | "done">("gate");
+  // Mobile-only sub-step inside "form": the big rotated clock ticket comes
+  // first, then the upload form — desktop always shows both side by side
+  const [ccMobileStep, setCcMobileStep] = useState<"clock" | "form">("clock");
   const [ccAcronym, setCcAcronym] = useState("");
   const [ccChecking, setCcChecking] = useState(false);
   const [ccGateError, setCcGateError] = useState("");
@@ -343,7 +346,7 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
               <MessageSquarePlus size={14} /> Make request
             </button>
             <button
-              onClick={() => { setNow(new Date()); setCcStep("gate"); setCcAcronym(""); setCcGateError(""); setClockOpen(true); }}
+              onClick={() => { setNow(new Date()); setCcStep("gate"); setCcMobileStep("clock"); setCcAcronym(""); setCcGateError(""); setClockOpen(true); }}
               className="inline-flex items-center gap-1.5 rounded-md bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 lg:px-4 lg:py-2.5 lg:text-sm"
             >
               <Timer size={14} /> Camera check
@@ -977,8 +980,94 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
               )}
             </div>
           ) : (
+          <>
+          {/* Mobile clock step — the whole composition is rotated 90° so a
+              portrait(-locked) phone shows a big landscape ticket; the
+              photographer turns the phone sideways and photographs it.
+              Desktop is unaffected (md:hidden) and sees clock+form together */}
+          {ccMobileStep === "clock" && (
+            <div
+              className="fixed inset-0 z-10 overflow-hidden bg-slate-950 md:hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                onClick={() => setClockOpen(false)}
+                aria-label="Close"
+                className="absolute right-3 top-3 z-10 rounded-full bg-white/10 p-2 text-white hover:bg-white/20"
+              >
+                <X size={16} />
+              </button>
+              {/* Note + button stay upright (read before/after turning the phone);
+                  the ticket alone rotates 90° and is exactly 3:2, so a camera
+                  frame matches it edge to edge */}
+              {eventTz ? (
+                <>
+                  <div className="absolute inset-x-6 top-8 flex flex-col items-center gap-1.5">
+                    <p className="text-center text-[11px] leading-snug text-slate-400">
+                      Turn your phone sideways — take a photo of this screen with every camera you need for the camera check
+                    </p>
+                    <p className="rounded-md border border-amber-400/40 bg-amber-400/10 px-2.5 py-1 text-center text-[11px] font-semibold text-amber-300">
+                      Make sure the check-in code is visible in the photo
+                    </p>
+                  </div>
+                  <div className="flex h-full items-center justify-center">
+                    <div
+                      className="aspect-[3/2] rotate-90"
+                      style={{ width: "min(128vw, 84svh)" }}
+                    >
+                      {/* Movie-ticket frame: tear-off code stub + clock body */}
+                      <div className="flex h-full overflow-hidden rounded-lg shadow-2xl ring-1 ring-white/15">
+                        <div className="flex w-12 shrink-0 items-center justify-center border-r-2 border-dashed border-slate-400 bg-white">
+                          <div className="flex -rotate-90 items-center gap-3 whitespace-nowrap">
+                            <span className="font-mono text-3xl font-black leading-none tracking-[0.18em] text-black">
+                              {challengeCode(event.shareSlug || event.id)}
+                            </span>
+                            <span className="font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-slate-500">
+                              Check-in code
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex min-w-0 flex-1 flex-col items-center justify-center bg-black px-2">
+                          <p className="whitespace-nowrap font-mono text-7xl font-bold tabular-nums text-white">
+                            {now
+                              .toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true, timeZone: eventTz })
+                              .replace(/ ?([AP]M)$/i, "")}
+                            <span className="ml-2 text-4xl font-semibold text-blue-400">
+                              {now.toLocaleTimeString("en-US", { hour: "numeric", hour12: true, timeZone: eventTz }).replace(/^\d+ ?/i, "")}
+                            </span>
+                          </p>
+                          <p className="mt-2 text-center font-mono text-lg text-slate-300">
+                            {now.toLocaleDateString("en-GB", { weekday: "long", year: "numeric", month: "long", day: "numeric", timeZone: eventTz })}
+                          </p>
+                          <p className="mt-2 flex items-center justify-center gap-1.5 text-center text-sm font-semibold text-slate-400">
+                            <MapPin size={14} className="shrink-0 text-blue-400" />
+                            {[event.location, event.country].filter(Boolean).join(", ") || event.name}
+                          </p>
+                          <p className="mt-1 text-xs text-slate-600">{eventTz.replace(/_/g, " ")}</p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="absolute inset-x-6 bottom-10">
+                    <button
+                      onClick={() => setCcMobileStep("form")}
+                      className="w-full rounded-md bg-blue-600 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-600/30 hover:bg-blue-500"
+                    >
+                      I&apos;ve taken the photos
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="flex h-full items-center justify-center px-8">
+                  <p className="max-w-md rounded-md border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm font-semibold text-amber-300">
+                    Event location unavailable — ask your team leader to set the venue map link so this clock shows local event time.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
           <div
-            className="relative mx-auto w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-2xl md:grid md:w-[94vw] md:max-w-[1700px] md:grid-cols-[1.7fr_1fr]"
+            className={`relative mx-auto w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-2xl md:grid md:w-[94vw] md:max-w-[1700px] md:grid-cols-[1.7fr_1fr]${ccMobileStep === "clock" ? " hidden" : ""}`}
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -989,7 +1078,7 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
               <X size={16} />
             </button>
             {/* 3:2 frame — matches a camera sensor, photographed instead of time.is */}
-            <div className="bg-slate-950 px-3 pb-3 pt-4 md:flex md:flex-col md:justify-center md:px-8 md:py-8">
+            <div className="hidden bg-slate-950 px-3 pb-3 pt-4 md:flex md:flex-col md:justify-center md:px-8 md:py-8">
               {eventTz ? (
                 <div className="mx-auto flex aspect-[3/2] w-full flex-col items-center justify-center rounded-md border border-slate-700 bg-black px-2">
                   <p className="whitespace-nowrap font-mono font-bold tabular-nums text-white text-[clamp(2.25rem,6.8vw,8.5rem)]">
@@ -1039,6 +1128,12 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
             </div>
 
             <div className="px-4 py-4 md:px-7 md:py-7">
+              <button
+                onClick={() => setCcMobileStep("clock")}
+                className="mb-3 text-xs font-semibold text-blue-600 hover:text-blue-500 md:hidden"
+              >
+                &larr; Back to the clock screen
+              </button>
               <CameraCheckForm
                 submitUrl={`/api/public/camera-check/${event.shareSlug}`}
                 fixedAcronym={ccAcronym.trim().toUpperCase()}
@@ -1047,6 +1142,7 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
 
             </div>
           </div>
+          </>
           )}
           </div>
         </div>

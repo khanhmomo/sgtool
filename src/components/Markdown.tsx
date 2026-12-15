@@ -22,7 +22,7 @@ function renderInline(text: string, keyBase: string): React.ReactNode[] {
         href={url}
         target="_blank"
         rel="noopener noreferrer"
-        className="font-medium text-blue-600 underline decoration-blue-300 underline-offset-2 hover:text-blue-500"
+        className="font-medium wrap-anywhere text-blue-600 underline decoration-blue-300 underline-offset-2 hover:text-blue-500"
       >
         {label || url}
       </a>
@@ -145,5 +145,5 @@ export default function Markdown({ text, className }: { text: string; className?
   }
   flushList();
 
-  return <div className={className}>{blocks}</div>;
+  return <div className={`wrap-anywhere${className ? ` ${className}` : ""}`}>{blocks}</div>;
 }
