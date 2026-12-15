@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera,
   ImagePlus,
@@ -70,12 +70,121 @@ async function downscale(file: File): Promise<File> {
   }
 }
 
+const CONFETTI_COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#ef4444", "#8b5cf6", "#ffffff"];
+
+/** Full-screen validation-state overlay — dark backdrop, swapping through
+ *  validating → success (animated checkmark + confetti) / failed. */
+function ValidateOverlay({ state }: { state: "validating" | "success" | "failed" }) {
+  const pieces = useMemo(() => {
+    const rand = (n: number) => {
+      const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+      return x - Math.floor(x);
+    };
+    return Array.from({ length: 42 }, (_, i) => ({
+      id: i,
+      dx: (rand(i * 4 + 1) - 0.5) * 320,
+      up: -(30 + rand(i * 4 + 2) * 120),
+      size: 5 + rand(i * 4 + 3) * 6,
+      color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+      delay: rand(i * 4 + 4) * 0.25,
+      round: rand(i * 7 + 5) > 0.5,
+    }));
+  }, []);
+  return (
+    <div className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-slate-950 px-6">
+      <style>{`
+        @keyframes ccf-check-circle { 0% { stroke-dashoffset: 166; } 100% { stroke-dashoffset: 0; } }
+        @keyframes ccf-check-mark { 0% { stroke-dashoffset: 48; } 100% { stroke-dashoffset: 0; } }
+        @keyframes ccf-pop-in { 0% { transform: scale(0.4); opacity: 0; } 60% { transform: scale(1.12); } 100% { transform: scale(1); opacity: 1; } }
+        @keyframes ccf-confetti {
+          0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+          35% { transform: translate(calc(var(--dx) * 0.7px), calc(var(--up) * 1px)) rotate(200deg); opacity: 1; }
+          100% { transform: translate(calc(var(--dx) * 1px), 180px) rotate(480deg); opacity: 0; }
+        }
+      `}</style>
+
+      {state === "validating" && (
+        <>
+          <div className="h-10 w-10 animate-spin rounded-full border-[3px] border-slate-700 border-t-blue-400" />
+          <p className="mt-5 text-center text-lg font-semibold text-white">Validating your camera check…</p>
+          <p className="mt-1 text-center text-sm text-slate-400">System is reading your camera screens — about 15–20 seconds</p>
+        </>
+      )}
+
+      {state === "success" && (
+        <>
+          <div className="relative">
+            {/* confetti burst above the text */}
+            <div className="pointer-events-none absolute left-1/2 top-1/2">
+              {pieces.map((pc) => (
+                <span
+                  key={pc.id}
+                  className={pc.round ? "absolute rounded-full" : "absolute rounded-[1px]"}
+                  style={{
+                    width: pc.size,
+                    height: pc.size * (pc.round ? 1 : 0.55),
+                    background: pc.color,
+                    ["--dx" as string]: pc.dx,
+                    ["--up" as string]: pc.up,
+                    animation: `ccf-confetti 1.5s cubic-bezier(0.2, 0.6, 0.4, 1) ${pc.delay}s forwards`,
+                  }}
+                />
+              ))}
+            </div>
+            <svg
+              viewBox="0 0 52 52"
+              className="h-24 w-24"
+              style={{ animation: "ccf-pop-in 0.45s ease-out both" }}
+            >
+              <circle
+                cx="26" cy="26" r="24" fill="none" stroke="#10b981" strokeWidth="3"
+                strokeDasharray="166" strokeLinecap="round"
+                style={{ animation: "ccf-check-circle 0.6s ease-out 0.15s both" }}
+              />
+              <path
+                d="M15 27l7.5 7.5L37 19" fill="none" stroke="#10b981" strokeWidth="4"
+                strokeLinecap="round" strokeLinejoin="round" strokeDasharray="48"
+                style={{ animation: "ccf-check-mark 0.4s ease-out 0.65s both" }}
+              />
+            </svg>
+          </div>
+          <p className="mt-6 text-center text-xl font-bold text-white">You&apos;re checked in and ready to shoot!</p>
+          <p className="mt-1.5 text-center text-sm text-emerald-400">All cameras passed validation</p>
+        </>
+      )}
+
+      {state === "failed" && (
+        <>
+          <svg viewBox="0 0 52 52" className="h-20 w-20" style={{ animation: "ccf-pop-in 0.4s ease-out both" }}>
+            <circle cx="26" cy="26" r="24" fill="none" stroke="#ef4444" strokeWidth="3" />
+            <path d="M18 18l16 16M34 18L18 34" fill="none" stroke="#ef4444" strokeWidth="4" strokeLinecap="round" />
+          </svg>
+          <p className="mt-5 text-center text-lg font-bold text-white">Camera check failed</p>
+          <p className="mt-1.5 text-center text-sm text-slate-400">
+            Please correct your camera settings, then try again
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Photographer camera-check-in form — acronym + camera(s) + photos,
-    submitted as one check-in to the given endpoint. */
-export default function CameraCheckForm({ submitUrl }: { submitUrl: string }) {
-  const [acronym, setAcronym] = useState("");
+    submitted as one check-in to the given endpoint. When `fixedAcronym` is
+    provided the acronym step is already done and the field is hidden. */
+export default function CameraCheckForm({
+  submitUrl,
+  fixedAcronym,
+  onDone,
+}: {
+  submitUrl: string;
+  fixedAcronym?: string;
+  onDone?: () => void;
+}) {
+  const [acronym, setAcronym] = useState(fixedAcronym || "");
   const [cameras, setCameras] = useState<CamEntry[]>([newCam()]);
   const [validating, setValidating] = useState(false);
+  const [overlay, setOverlay] = useState<"validating" | "success" | "failed" | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState("");
   const pasteTarget = useRef<string | null>(null);
@@ -131,6 +240,7 @@ export default function CameraCheckForm({ submitUrl }: { submitUrl: string }) {
   async function send() {
     if (!canSend) return;
     setValidating(true);
+    setOverlay("validating");
     setError("");
     try {
       const form = new FormData();
@@ -148,14 +258,25 @@ export default function CameraCheckForm({ submitUrl }: { submitUrl: string }) {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to send");
       if (json.allDone) {
-        setSubmitted(true);
+        setOverlay("success");
+        // let the checkmark + confetti land, then close out
+        setTimeout(() => {
+          if (onDone) onDone();
+          else {
+            setOverlay(null);
+            setSubmitted(true);
+          }
+        }, 5200);
       } else {
         setCameras((prev) =>
           prev.map((c, i) => ({ ...c, result: json.cameras?.[i] || null }))
         );
+        setOverlay("failed");
+        setTimeout(() => setOverlay(null), 2600);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to send");
+      setOverlay(null);
     } finally {
       setValidating(false);
     }
@@ -180,15 +301,18 @@ export default function CameraCheckForm({ submitUrl }: { submitUrl: string }) {
   // ── Entry form ────────────────────────────────────────────────────────
   return (
     <div>
-      <Field label="Your acronym" className="mb-4">
-        <input
-          className={cn(inputCls, "uppercase")}
-          placeholder="e.g. KT"
-          value={acronym}
-          maxLength={6}
-          onChange={(e) => setAcronym(e.target.value.toUpperCase())}
-        />
-      </Field>
+      {overlay && <ValidateOverlay state={overlay} />}
+      {!fixedAcronym && (
+        <Field label="Your acronym" className="mb-4">
+          <input
+            className={cn(inputCls, "uppercase")}
+            placeholder="e.g. KT"
+            value={acronym}
+            maxLength={6}
+            onChange={(e) => setAcronym(e.target.value.toUpperCase())}
+          />
+        </Field>
+      )}
 
       <div className="space-y-4">
         {cameras.map((cam, idx) => {
@@ -348,11 +472,11 @@ export default function CameraCheckForm({ submitUrl }: { submitUrl: string }) {
       {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
 
       <div className="mt-4 flex items-center gap-3">
-        <Button variant="accent" onClick={send} disabled={!canSend} loading={validating} className="flex-1 sm:flex-none">
+        <Button variant="accent" onClick={send} disabled={!canSend} loading={validating} className="w-full">
           {validating ? "Validating…" : "Start validating"}
         </Button>
         {validating && (
-          <span className="text-xs text-slate-400">AI validation takes about 15–20 seconds</span>
+          <span className="text-xs text-slate-400">System validation takes about 15–20 seconds</span>
         )}
 
       </div>

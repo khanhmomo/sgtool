@@ -150,7 +150,7 @@ export default function WeatherForecast({ dates, lat, lng, q }: Props) {
 
   if (!hasLoc || state === "empty") {
     return (
-      <div className="rounded-xl bg-gradient-to-b from-slate-500 to-slate-600 p-4 text-center text-sm text-white/80">
+      <div className="rounded-xl p-4 text-center text-sm text-white/80" style={{ background: "linear-gradient(to bottom, #64748b 0%, #59687e 20%, #505f74 40%, #4b596e 60%, #48566a 80%, #475569 100%)" }}>
         Forecast not published yet for these dates — check again closer to race day.
       </div>
     );
@@ -178,7 +178,7 @@ export default function WeatherForecast({ dates, lat, lng, q }: Props) {
       </div>
 
       {state === "loading" && (
-        <div className="rounded-xl bg-gradient-to-b from-sky-500 to-blue-600 p-6 text-center text-sm text-white/80">
+        <div className="rounded-xl p-6 text-center text-sm text-white/80" style={{ background: "linear-gradient(to bottom, #0ea5e9 0%, #178bea 20%, #1e78ea 40%, #226ceb 60%, #2465eb 80%, #2563eb 100%)" }}>
           Loading forecast…
         </div>
       )}

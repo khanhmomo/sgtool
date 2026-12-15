@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import {
+  Check,
+  X,
   MapPin,
   BedDouble,
   AlarmClock,
@@ -189,6 +191,10 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
   const [reqForm, setReqForm] = useState({ name: "", acronym: "", body: "" });
   const [reqState, setReqState] = useState<"idle" | "sending" | "sent" | "error">("idle");
   const [clockOpen, setClockOpen] = useState(false);
+  const [ccStep, setCcStep] = useState<"gate" | "form" | "done">("gate");
+  const [ccAcronym, setCcAcronym] = useState("");
+  const [ccChecking, setCcChecking] = useState(false);
+  const [ccGateError, setCcGateError] = useState("");
   const [now, setNow] = useState(() => new Date());
 
 
@@ -244,6 +250,24 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
     return () => clearTimeout(t);
   }, [clockOpen]);
 
+  async function ccEnter() {
+    const acronym = ccAcronym.trim().toUpperCase();
+    if (acronym.length < 2 || ccChecking) return;
+    setCcChecking(true);
+    setCcGateError("");
+    try {
+      const res = await fetch(`/api/public/camera-check/${event.shareSlug}/status?acronym=${encodeURIComponent(acronym)}`);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Could not verify acronym");
+      if (json.state === "accepted") setCcStep("done");
+      else setCcStep("form");
+    } catch (e) {
+      setCcGateError(e instanceof Error ? e.message : "Could not verify acronym");
+    } finally {
+      setCcChecking(false);
+    }
+  }
+
   async function sendRequest() {
     setReqState("sending");
     try {
@@ -282,9 +306,9 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
   ].filter((n) => n.show);
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-16">
+    <div className="min-h-svh bg-slate-50 pb-16">
       {/* Header */}
-      <header className="pe-hero border-b-4 border-blue-600 bg-gradient-to-b from-slate-950 to-slate-900 px-4 py-5 text-white lg:py-9">
+      <header className="pe-hero border-b-4 border-blue-600 px-4 py-5 text-white lg:py-9" style={{ background: "linear-gradient(to bottom, #020617 0%, #070d1e 20%, #0b1124 40%, #0d1527 60%, #0f1729 80%, #0f172a 100%)" }}>
         <div className="mx-auto max-w-2xl lg:max-w-none lg:px-6">
           <div className="flex items-center gap-2">
             <Image src="/logo.png" alt="Sportograf" width={28} height={28} className="h-7 w-7 rounded-md object-contain" />
@@ -319,7 +343,7 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
               <MessageSquarePlus size={14} /> Make request
             </button>
             <button
-              onClick={() => { setNow(new Date()); setClockOpen(true); }}
+              onClick={() => { setNow(new Date()); setCcStep("gate"); setCcAcronym(""); setCcGateError(""); setClockOpen(true); }}
               className="inline-flex items-center gap-1.5 rounded-md bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 lg:px-4 lg:py-2.5 lg:text-sm"
             >
               <Timer size={14} /> Camera check
@@ -891,37 +915,99 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
         </div>
       )}
 
-      {/* Camera check — 4:3 clock frame to photograph + check-in form */}
+      {/* Camera check — 3:2 clock frame to photograph + check-in form */}
       {clockOpen && (
         <div
           className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/95"
           onClick={() => setClockOpen(false)}
         >
           <div className="flex min-h-full items-center justify-center p-3 md:p-6">
+          {ccStep !== "form" ? (
+            <div
+              className="w-full max-w-sm rounded-xl bg-white px-6 py-7 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {ccStep === "gate" ? (
+                <>
+                  <h3 className="text-base font-bold text-slate-900">Camera check</h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Enter your team acronym to begin — it links the check-in to you.
+                  </p>
+                  <input
+                    autoFocus
+                    className="mt-4 w-full rounded-md border border-slate-300 px-3 py-2.5 text-center text-lg font-bold uppercase tracking-widest outline-none focus:border-blue-500"
+                    placeholder="e.g. KT"
+                    maxLength={6}
+                    value={ccAcronym}
+                    onChange={(e) => setCcAcronym(e.target.value.toUpperCase())}
+                    onKeyDown={(e) => e.key === "Enter" && void ccEnter()}
+                  />
+                  {ccGateError && <p className="mt-2 text-xs font-medium text-red-600">{ccGateError}</p>}
+                  <button
+                    onClick={() => void ccEnter()}
+                    disabled={ccAcronym.trim().length < 2 || ccChecking}
+                    className="mt-3 w-full rounded-md bg-blue-600 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    {ccChecking ? "Checking…" : "Continue"}
+                  </button>
+                  <button
+                    onClick={() => setClockOpen(false)}
+                    className="mt-2 w-full rounded-md border border-slate-300 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                  >
+                    Close
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100">
+                    <Check size={26} strokeWidth={3} className="text-emerald-600" />
+                  </div>
+                  <h3 className="mt-3 text-base font-bold text-slate-900">Camera check already done</h3>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                    A camera check under <b className="text-slate-700">{ccAcronym.trim().toUpperCase()}</b> has
+                    already been accepted — nothing left to do. See you at the event!
+                  </p>
+                  <button
+                    onClick={() => setClockOpen(false)}
+                    className="mt-4 w-full rounded-md border border-slate-300 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                  >
+                    Close
+                  </button>
+                </>
+              )}
+            </div>
+          ) : (
           <div
-            className="mx-auto w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-2xl md:grid md:w-[94vw] md:max-w-[1500px] md:grid-cols-[1.2fr_1fr]"
+            className="relative mx-auto w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-2xl md:grid md:w-[94vw] md:max-w-[1700px] md:grid-cols-[1.7fr_1fr]"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* 4:3 frame — sized for a camera frame, photographed instead of time.is */}
+            <button
+              onClick={() => setClockOpen(false)}
+              aria-label="Close"
+              className="absolute right-3 top-3 z-10 rounded-full bg-slate-900/60 p-1.5 text-white shadow hover:bg-slate-900/80 md:right-4 md:top-4"
+            >
+              <X size={16} />
+            </button>
+            {/* 3:2 frame — matches a camera sensor, photographed instead of time.is */}
             <div className="bg-slate-950 px-3 pb-3 pt-4 md:flex md:flex-col md:justify-center md:px-8 md:py-8">
               {eventTz ? (
-                <div className="mx-auto flex aspect-[4/3] w-full flex-col items-center justify-center rounded-md border border-slate-700 bg-black px-2">
-                  <p className="whitespace-nowrap font-mono font-bold tabular-nums text-white text-[clamp(2.25rem,5.5vw,7rem)]">
+                <div className="mx-auto flex aspect-[3/2] w-full flex-col items-center justify-center rounded-md border border-slate-700 bg-black px-2">
+                  <p className="whitespace-nowrap font-mono font-bold tabular-nums text-white text-[clamp(2.25rem,6.8vw,8.5rem)]">
                     {now
                       .toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true, timeZone: eventTz })
                       .replace(/ ?([AP]M)$/i, "")}
-                    <span className="ml-2 font-semibold text-blue-400 text-[clamp(1.2rem,3vw,4rem)]">
+                    <span className="ml-2 font-semibold text-blue-400 text-[clamp(1.2rem,3.8vw,5rem)]">
                       {now.toLocaleTimeString("en-US", { hour: "numeric", hour12: true, timeZone: eventTz }).replace(/^\d+ ?/i, "")}
                     </span>
                   </p>
-                  <p className="mt-3 text-center font-mono text-slate-300 text-[clamp(0.85rem,1.8vw,1.8rem)]">
+                  <p className="mt-3 text-center font-mono text-slate-300 text-[clamp(0.85rem,2.1vw,2.1rem)]">
                     {now.toLocaleDateString("en-GB", { weekday: "long", year: "numeric", month: "long", day: "numeric", timeZone: eventTz })}
                   </p>
-                  <p className="mt-3 flex items-center justify-center gap-1.5 text-center font-semibold text-slate-400 text-[clamp(0.75rem,1.4vw,1.4rem)]">
+                  <p className="mt-3 flex items-center justify-center gap-1.5 text-center font-semibold text-slate-400 text-[clamp(0.75rem,1.6vw,1.6rem)]">
                     <MapPin size={13} className="shrink-0 text-blue-400 md:h-5 md:w-5" />
                     {[event.location, event.country].filter(Boolean).join(", ") || event.name}
                   </p>
-                  <p className="mt-1 text-slate-600 text-[clamp(0.65rem,1vw,1rem)]">
+                  <p className="mt-1 text-slate-600 text-[clamp(0.65rem,1.15vw,1.15rem)]">
                     {eventTz.replace(/_/g, " ")}
                   </p>
                   {/* Challenge-code sticker — proves the photo was taken fresh,
@@ -930,10 +1016,10 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
                     const code = challengeCode(event.shareSlug || event.id);
                     return (
                       <div className="mt-[clamp(0.5rem,1.5vw,1.25rem)] rounded-[3px] bg-white px-[clamp(0.6rem,1.4vw,1.1rem)] py-[clamp(0.3rem,0.8vw,0.6rem)] shadow-[0_1px_4px_rgba(0,0,0,0.6)]">
-                        <p className="text-center font-mono font-bold uppercase leading-none tracking-[0.08em] text-slate-500 text-[clamp(0.45rem,0.8vw,0.7rem)]">
+                        <p className="text-center font-mono font-bold uppercase leading-none tracking-[0.08em] text-slate-500 text-[clamp(0.45rem,0.95vw,0.85rem)]">
                           Check-in code
                         </p>
-                        <p className="mt-[2px] text-center font-mono font-black leading-none tracking-[0.22em] text-black text-[clamp(0.95rem,2.4vw,2rem)]">
+                        <p className="mt-[2px] text-center font-mono font-black leading-none tracking-[0.22em] text-black text-[clamp(0.95rem,2.8vw,2.4rem)]">
                           {code}
                         </p>
                       </div>
@@ -953,15 +1039,15 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
             </div>
 
             <div className="px-4 py-4 md:px-7 md:py-7">
-              <CameraCheckForm submitUrl={`/api/public/camera-check/${event.shareSlug}`} />
-              <button
-                onClick={() => setClockOpen(false)}
-                className="mt-4 w-full rounded-md border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-              >
-                Close
-              </button>
+              <CameraCheckForm
+                submitUrl={`/api/public/camera-check/${event.shareSlug}`}
+                fixedAcronym={ccAcronym.trim().toUpperCase()}
+                onDone={() => setClockOpen(false)}
+              />
+
             </div>
           </div>
+          )}
           </div>
         </div>
       )}

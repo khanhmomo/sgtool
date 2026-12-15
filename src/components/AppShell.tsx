@@ -104,7 +104,7 @@ export default function AppShell({
   );
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-svh flex-col">
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="flex items-center gap-3 px-3 py-2 md:gap-6 md:px-6 md:py-3">
           <Link href="/dashboard" className="flex shrink-0 items-center gap-2.5">

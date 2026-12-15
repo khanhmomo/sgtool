@@ -14,6 +14,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { Card, CardHeader, Button } from "@/components/ui";
+import { Lightbox } from "@/components/FileViewers";
+import type { FileDTO } from "@/types";
 import { cn } from "@/lib/utils";
 import type { TabProps } from "./EventWorkspace";
 import type { CameraCheckAnalysis, CheckStatus } from "@/lib/camera-check-ai";
@@ -55,6 +57,7 @@ export default function CameraCheckTab({ event }: TabProps) {
   const [denyBox, setDenyBox] = useState<Record<string, string>>({});
   const [denyOpen, setDenyOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<{ camKey: string; index: number } | null>(null);
   const [q, setQ] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -337,7 +340,7 @@ export default function CameraCheckTab({ event }: TabProps) {
                         </p>
                         {!cam.analysis && !cam.error ? (
                           <span className="flex items-center gap-1.5 text-xs font-semibold text-blue-600">
-                            <RefreshCw size={12} className="animate-spin" /> AI analyzing…
+                            <RefreshCw size={12} className="animate-spin" /> Analyzing…
                           </span>
                         ) : cam.coreDone ? (
                           <span className="flex items-center gap-1 text-xs font-semibold text-emerald-600">
@@ -360,20 +363,24 @@ export default function CameraCheckTab({ event }: TabProps) {
                       <div className="grid gap-3 px-3 py-3 lg:grid-cols-2">
                         <div className="flex flex-wrap gap-2">
                           {cam.photos.map((ph, j) => (
-                            <a key={j} href={ph.url} target="_blank" rel="noreferrer">
+                            <button
+                              key={j}
+                              type="button"
+                              onClick={() => setViewer({ camKey: `${sub._id}:${i}`, index: j })}
+                            >
                               {/* eslint-disable-next-line @next/next/no-img-element */}
                               <img
                                 src={ph.url}
                                 alt={ph.filename}
-                                className="h-24 w-auto rounded-md border border-slate-200 object-cover hover:border-blue-400"
+                                className="h-24 w-auto cursor-zoom-in rounded-md border border-slate-200 object-cover hover:border-blue-400"
                               />
-                            </a>
+                            </button>
                           ))}
                           {cam.error && <p className="text-xs text-red-600">Analysis error: {cam.error}</p>}
                         </div>
                         {!cam.analysis && !cam.error && (
                           <p className="self-center text-xs text-blue-500">
-                            AI validation in progress — checks appear automatically in a few seconds
+                            System validation in progress — checks appear automatically in a few seconds
                           </p>
                         )}
                         {cam.analysis && (
@@ -393,7 +400,7 @@ export default function CameraCheckTab({ event }: TabProps) {
                       {cam.analysis && (
                         <details className="border-t border-slate-100">
                           <summary className="cursor-pointer px-3 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-50">
-                            Raw AI extraction
+                            Raw system extraction
                           </summary>
                           <pre className="max-h-64 overflow-auto bg-slate-900 p-3 text-[11px] text-slate-100">
                             {JSON.stringify(cam.analysis.extraction, null, 2)}
@@ -411,6 +418,29 @@ export default function CameraCheckTab({ event }: TabProps) {
           <li className="px-4 py-6 text-center text-sm text-slate-400">No team members yet — add them in the Team tab.</li>
         )}
       </ul>
+
+      {/* Photo viewer — same lightbox as the photographer site best-of */}
+      {viewer && (() => {
+        const [subId, camIdx] = viewer.camKey.split(":");
+        const vsub = subs.find((x) => x._id === subId);
+        const vcam = vsub?.cameras[Number(camIdx)];
+        if (!vcam) return null;
+        const files: FileDTO[] = vcam.photos.map((ph, k) => ({
+          id: `cc-${k}`,
+          url: ph.url,
+          filename: ph.filename || `Photo ${k + 1}`,
+          mime: "image/jpeg",
+          size: 0,
+        })) as FileDTO[];
+        return (
+          <Lightbox
+            files={files}
+            index={Math.min(viewer.index, files.length - 1)}
+            onClose={() => setViewer(null)}
+            onNavigate={(idx) => setViewer((v) => (v ? { ...v, index: idx } : v))}
+          />
+        );
+      })()}
     </Card>
   );
 }

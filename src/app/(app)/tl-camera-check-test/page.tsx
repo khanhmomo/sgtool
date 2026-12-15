@@ -51,7 +51,7 @@ export default async function TlCameraCheckTestPage() {
         <ClipboardCheck size={22} className="text-blue-600" /> Camera Check — TL review
       </h1>
       <p className="mb-6 text-sm text-slate-500">
-        Check-in log with photos and full AI extraction for manual verification ({subs.length}{" "}
+        Check-in log with photos and full system extraction for manual verification ({subs.length}{" "}
         shown)
       </p>
 
@@ -190,7 +190,7 @@ export default async function TlCameraCheckTestPage() {
                       {cam.analysis && (
                         <details className="border-t border-slate-100">
                           <summary className="cursor-pointer px-3 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-50">
-                            Raw AI extraction
+                            Raw system extraction
                           </summary>
                           <pre className="max-h-80 overflow-auto bg-slate-900 p-3 text-xs text-slate-100">
                             {JSON.stringify(cam.analysis.extraction, null, 2)}

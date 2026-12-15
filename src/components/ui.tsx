@@ -23,15 +23,15 @@ export function Button({
   return (
     <button
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none select-none",
+        "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none select-none",
         size === "xs" && "h-7 px-2 text-xs",
         size === "sm" && "h-8 px-3 text-sm",
         size === "md" && "h-9 px-4 text-sm",
-        variant === "primary" && "bg-slate-900 text-white hover:bg-slate-700",
-        variant === "accent" && "bg-blue-600 text-white hover:bg-blue-500",
+        variant === "primary" && "bg-slate-900 text-white shadow-sm shadow-slate-900/25 hover:bg-slate-700",
+        variant === "accent" && "bg-blue-600 text-white shadow-md shadow-blue-600/30 hover:bg-blue-500",
         variant === "outline" && "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50",
         variant === "ghost" && "text-slate-600 hover:bg-slate-100",
-        variant === "danger" && "bg-red-600 text-white hover:bg-red-500",
+        variant === "danger" && "bg-red-600 text-white shadow-sm shadow-red-600/25 hover:bg-red-500",
         className
       )}
       disabled={disabled || loading}

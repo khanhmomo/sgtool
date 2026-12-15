@@ -36,7 +36,7 @@ export default async function ExampleTypePage(props: { params: Promise<{ type: s
   if (!section) notFound();
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-svh bg-slate-950 text-slate-100">
       <header className="border-b border-slate-800 px-4 py-6 sm:px-8">
         <div className="mx-auto max-w-6xl">
           {/* eslint-disable-next-line @next/next/no-img-element */}

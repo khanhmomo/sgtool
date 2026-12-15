@@ -26,7 +26,7 @@ export default async function ExampleIndex() {
   const sections = await loadExampleSections();
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-svh bg-slate-950 text-slate-100">
       <header className="border-b border-slate-800 px-4 py-8 sm:px-8 sm:py-10">
         <div className="mx-auto max-w-3xl">
           <div className="flex items-center gap-2">
@@ -114,7 +114,7 @@ export default async function ExampleIndex() {
                     photos coming soon
                   </div>
                 )}
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/90 to-transparent px-3 pb-2 pt-8">
+                <div className="absolute inset-x-0 bottom-0 px-3 pb-2 pt-8" style={{ background: "linear-gradient(to top, rgba(2,6,23,0.9) 0%, rgba(2,6,23,0.65) 30%, rgba(2,6,23,0.32) 55%, rgba(2,6,23,0.1) 78%, transparent 100%)" }}>
                   <h2 className="text-base font-extrabold uppercase tracking-wide text-white">
                     {s.type}
                   </h2>

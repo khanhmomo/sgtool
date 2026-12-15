@@ -155,7 +155,7 @@ async function callGemini(images: CameraCheckImageInput[], spec: CameraSpec): Pr
     });
     if (!res) continue;
     if (res.status === 429) {
-      lastErr = "AI rate limit reached — try again in a minute";
+      lastErr = "System is busy — try again in a minute";
       continue;
     }
     if (!res.ok) {
@@ -164,10 +164,10 @@ async function callGemini(images: CameraCheckImageInput[], spec: CameraSpec): Pr
     }
     const json = await res.json();
     const text: string | undefined = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) throw new Error("AI returned no analysis");
+    if (!text) throw new Error("System returned no analysis");
     return JSON.parse(text) as CameraCheckExtraction;
   }
-  throw new Error(lastErr || "AI analysis failed");
+  throw new Error(lastErr || "System analysis failed");
 }
 
 function norm(s: string | null): string {
