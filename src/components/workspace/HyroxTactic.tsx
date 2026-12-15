@@ -2160,7 +2160,7 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
       </div>
       {/* Photographer pool — docked bottom panel on mobile, sticky right column on desktop */}
       {event.photographers.length > 0 && (
-        <aside className="sticky bottom-[calc(3.25rem+env(safe-area-inset-bottom))] z-20 w-full shrink-0 space-y-2 md:bottom-auto md:top-20 md:w-60 md:self-start">
+        <aside className="sticky bottom-[calc(3.25rem+env(safe-area-inset-bottom))] z-20 w-full shrink-0 space-y-2 md:bottom-auto md:top-28 md:w-60 md:self-start">
         <div className="rounded-lg border border-slate-200 bg-white p-2 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] md:shadow-none">
           <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
             Team{picked?.name
@@ -2169,7 +2169,7 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
                 ? ` — tap names → ${tactic.shifts[target.si]?.[target.sti]?.station || "selected box"}`
                 : ""}
           </p>
-          <div className="grid max-h-28 grid-cols-3 gap-1 overflow-y-auto md:max-h-[calc(100vh-140px)] md:grid-cols-2">
+          <div className="grid max-h-28 grid-cols-3 gap-1 overflow-y-auto md:max-h-[calc(100vh-160px)] md:grid-cols-2">
             {event.photographers.map((p) => {
               const tag = p.acronym || p.name;
               const covering = coveringSet.has(tag);
