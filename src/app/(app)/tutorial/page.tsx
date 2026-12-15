@@ -475,8 +475,12 @@ export default function TutorialPage() {
                 page as a compact table.
               </li>
             </Ul>
-            <H>Duplicate-station alert</H>
+            <H>Analysis tab</H>
             <Ul>
+              <li>
+                HYROX events have an <b>Analysis</b> workspace tab that reviews
+                duplicate-station rotation across all days and shifts.
+              </li>
               <li>
                 Yellow: the same team member shoots the same station in both shifts
                 of one day.

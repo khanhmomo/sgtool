@@ -17,6 +17,7 @@ import {
   Check,
   ExternalLink,
   Share2,
+  BarChart3,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui";
@@ -31,6 +32,7 @@ import ChecklistTab from "./ChecklistTab";
 import CameraCheckTab from "./CameraCheckTab";
 import RequestsTab from "./RequestsTab";
 import SettingsTab from "./SettingsTab";
+import HyroxAnalysisTab from "./HyroxAnalysisTab";
 
 const TABS = [
   { id: "briefing", label: "Briefing", icon: Megaphone },
@@ -42,6 +44,7 @@ const TABS = [
   { id: "checklist", label: "Checklist", icon: CheckSquare },
   { id: "camera", label: "Camera check", icon: Camera },
   { id: "requests", label: "Requests", icon: Inbox },
+  { id: "analysis", label: "Analysis", icon: BarChart3 },
   { id: "settings", label: "Settings", icon: Settings },
 ] as const;
 
@@ -122,7 +125,10 @@ export default function EventWorkspace({
 
   // HYROX + Fitness Indoor have no course/GPX — hide the map tab entirely
   const noCourse = /hyrox|fitness\s*indoor/i.test(event.type);
-  const visibleTabs = TABS.filter((t) => !(t.id === "course" && noCourse));
+  const isHyrox = /hyrox/i.test(event.type);
+  const visibleTabs = TABS.filter(
+    (t) => !(t.id === "course" && noCourse) && !(t.id === "analysis" && !isHyrox)
+  );
 
   // Count of in-flight PATCHes — live polling never applies server state while
   // a save is in flight, so typing is never reverted by a stale snapshot.
@@ -209,6 +215,7 @@ export default function EventWorkspace({
   }, [event.id]);
 
   const props: TabProps = { event, patch, setEvent, saving };
+  const activeTab = visibleTabs.some((t) => t.id === tab) ? tab : "info";
 
   return (
     <div>
@@ -223,7 +230,7 @@ export default function EventWorkspace({
                 onClick={() => setTab(t.id)}
                 className={cn(
                   "flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
-                  tab === t.id
+                  activeTab === t.id
                     ? "bg-slate-900 text-white"
                     : "text-slate-600 hover:bg-slate-200"
                 )}
@@ -266,16 +273,17 @@ export default function EventWorkspace({
         </div>
       </div>
 
-      {tab === "briefing" && <BriefingTab {...props} />}
-      {tab === "info" && <InfoTab {...props} />}
-      {tab === "team" && <TeamTab {...props} />}
-      {tab === "tactic" && <TacticTab {...props} />}
-      {tab === "course" && !noCourse && <CourseTab {...props} />}
-      {tab === "files" && <FilesTab {...props} files={files} setFiles={setFiles} />}
-      {tab === "checklist" && <ChecklistTab {...props} />}
-      {tab === "camera" && <CameraCheckTab {...props} />}
-      {tab === "requests" && <RequestsTab {...props} />}
-      {tab === "settings" && (
+      {activeTab === "briefing" && <BriefingTab {...props} />}
+      {activeTab === "info" && <InfoTab {...props} />}
+      {activeTab === "team" && <TeamTab {...props} />}
+      {activeTab === "tactic" && <TacticTab {...props} />}
+      {activeTab === "course" && !noCourse && <CourseTab {...props} />}
+      {activeTab === "files" && <FilesTab {...props} files={files} setFiles={setFiles} />}
+      {activeTab === "checklist" && <ChecklistTab {...props} />}
+      {activeTab === "camera" && <CameraCheckTab {...props} />}
+      {activeTab === "requests" && <RequestsTab {...props} />}
+      {activeTab === "analysis" && isHyrox && <HyroxAnalysisTab {...props} />}
+      {activeTab === "settings" && (
         <SettingsTab {...props} onDeleted={() => router.push("/dashboard")} />
       )}
     </div>

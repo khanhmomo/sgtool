@@ -5,6 +5,7 @@ import { AlarmClock, AlertTriangle, Aperture, BookOpen, ChevronDown, ChevronUp, 
 import { Button, Card, CardHeader, Input, Select, Textarea } from "@/components/ui";
 import { cn, fmtDate, uid, dateRangeYmd } from "@/lib/utils";
 import { BREAK_TPL_CATEGORY, breakTemplateSummary, normBreakTables, parseBreakTemplate } from "@/lib/hyrox-breaks";
+import { isExternalHyroxStation as isExternal } from "@/lib/hyrox-analysis";
 import Markdown from "@/components/Markdown";
 import type { HyroxBreakRange, HyroxBreakRow, HyroxDayPlan, HyroxStationPlan, HyroxSwitchGroup, HyroxTactic, Photographer, TemplateDTO } from "@/types";
 import type { TabProps } from "./EventWorkspace";
@@ -45,21 +46,10 @@ const isYoungstars = (type?: string) => /youngstar/i.test(type || "");
 /** Station list for an event type — youngstars uses kid-variant names */
 const stationsFor = (type?: string) => (isYoungstars(type) ? YOUNGSTARS_STATIONS : HYROX_STATIONS);
 
-/** External-crew stations — photographer chips are LS crew, no breaks/cover.
-    Tolerant match: saved station names may differ in case/spacing/apostrophes */
-const isExternal = (s: string) => /farmers?['\u2019]?\s*carry/i.test(s) || /ls\s*arch/i.test(s);
-
 /** Numbered race stations are HYROX_STATIONS[0..7] (SkiErg=1 … Wall Ball=8);
     later entries (Finish, Hero Wall, LS Arch) are unnumbered */
 /** Normalize legacy station names saved before renames (e.g. "Burpees (optional)") */
 const normStation = (s: string) => s.replace(/\s*\(optional\)\s*/i, " ").replace(/\s+/g, " ").trim();
-
-const nextYmd = (ymd: string) => {
-  const d = new Date(`${ymd}T12:00:00`);
-  d.setDate(d.getDate() + 1);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-};
 
 /** Position of a station in either race format — youngstars indexes align with HYROX */
 const stationIdx = (name: string) => {
@@ -1365,100 +1355,6 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
   /** Team acronym/name tags — anything else in a cell is an external (LS) */
   const teamTags = new Set(event.photographers.map((p) => p.acronym || p.name));
 
-  // Rotation alerts — recomputed on every render, so they appear/disappear live.
-  // Yellow: same station in multiple shifts of one day. Red: consecutive days.
-  // Orange: repeated days with no consecutive pair.
-  type DupAlert = {
-    name: string;
-    station: string;
-    rule: "sameDay" | "consecutive" | "separate";
-    dates: string[];
-    shifts?: number[];
-  };
-  const stationDayShifts = new Map<string, Set<number>>(); // n@@st@@date -> shift idxs
-  const stationDates = new Map<string, Set<string>>(); // n@@st -> dates
-  for (const d of days) {
-    (d.tactic?.shifts || []).forEach((shift, si) => {
-      for (const st of shift) {
-        if (isExternal(st.station)) continue; // LS-crew stations never alert
-        for (const n of st.photographers) {
-          // Only actual station assignments alert — LS entries and jumper cover don't
-          if (!n || !teamTags.has(n)) continue;
-          const k = `${n}@@${st.station}`;
-          const s1 = stationDayShifts.get(`${k}@@${d.date}`) || new Set<number>();
-          s1.add(si);
-          stationDayShifts.set(`${k}@@${d.date}`, s1);
-          const s2 = stationDates.get(k) || new Set<string>();
-          s2.add(d.date);
-          stationDates.set(k, s2);
-        }
-      }
-    });
-  }
-  const sameDayDupAlerts: DupAlert[] = [];
-  const consecutiveDupAlerts: DupAlert[] = [];
-  const separateDupAlerts: DupAlert[] = [];
-  for (const [key, shifts] of stationDayShifts) {
-    if (shifts.size > 1) {
-      const [name, station, date] = key.split("@@");
-      sameDayDupAlerts.push({ name, station, rule: "sameDay", dates: [date], shifts: [...shifts].sort((a, b) => a - b) });
-    }
-  }
-  for (const [key, dates] of stationDates) {
-    const sorted = [...dates].sort();
-    const runs: string[][] = [];
-    let run: string[] = [];
-    for (const date of sorted) {
-      if (run.length > 0 && nextYmd(run[run.length - 1]) !== date) {
-        runs.push(run);
-        run = [];
-      }
-      run.push(date);
-    }
-    if (run.length > 0) runs.push(run);
-
-    const [name, station] = key.split("@@");
-    const consecutiveRuns = runs.filter((r) => r.length > 1);
-    if (consecutiveRuns.length > 0) {
-      for (const dates of consecutiveRuns) {
-        consecutiveDupAlerts.push({ name, station, rule: "consecutive", dates });
-      }
-    } else if (sorted.length > 1) {
-      separateDupAlerts.push({ name, station, rule: "separate", dates: sorted });
-    }
-  }
-  const byDupAlert = (a: DupAlert, b: DupAlert) =>
-    a.name.localeCompare(b.name) || a.station.localeCompare(b.station) || a.dates[0].localeCompare(b.dates[0]);
-  sameDayDupAlerts.sort(byDupAlert);
-  consecutiveDupAlerts.sort(byDupAlert);
-  separateDupAlerts.sort(byDupAlert);
-  const dupAlertGroups = [
-    { rule: "consecutive", title: "Consecutive days", alerts: consecutiveDupAlerts },
-    { rule: "separate", title: "Non-consecutive days", alerts: separateDupAlerts },
-    { rule: "sameDay", title: "Same day, both shifts", alerts: sameDayDupAlerts },
-  ] as const;
-  const hasDupAlerts = dupAlertGroups.some((g) => g.alerts.length > 0);
-  const dupAlertStyles = {
-    consecutive: {
-      section: "border-red-200 bg-red-50",
-      heading: "text-red-700",
-      item: "text-red-900 ring-red-200",
-      detail: "text-red-700",
-    },
-    separate: {
-      section: "border-orange-200 bg-orange-50",
-      heading: "text-orange-700",
-      item: "text-orange-900 ring-orange-200",
-      detail: "text-orange-700",
-    },
-    sameDay: {
-      section: "border-yellow-200 bg-yellow-50",
-      heading: "text-yellow-700",
-      item: "text-yellow-900 ring-yellow-200",
-      detail: "text-yellow-700",
-    },
-  } as const;
-
   // Shared cell renderers — used by both the desktop table and the mobile station cards
   const photoCell = (si: number, sti: number, st: HyroxStationPlan) =>
     isExternal(st.station) ? (
@@ -1592,13 +1488,6 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
         (!event.endDate || dt <= event.endDate.slice(0, 10))
     )
     .sort();
-  const fmtAlertDays = (dates: string[]) =>
-    `Day: ${dates
-      .map((dt) => {
-        const n = inRangeDates.indexOf(dt);
-        return n >= 0 ? `${n + 1}` : "?";
-      })
-      .join(", ")}`;
 
   return (
     <div className="mx-auto max-w-[1600px] space-y-4">
@@ -2271,9 +2160,8 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
       </div>
       {/* Photographer pool — docked bottom panel on mobile, sticky right column on desktop */}
       {event.photographers.length > 0 && (
-        <aside className={cn("sticky bottom-[calc(3.25rem+env(safe-area-inset-bottom))] z-20 w-full shrink-0 md:bottom-auto md:top-20 md:w-60 md:self-start", hasDupAlerts && "xl:w-[31rem]")}>
-        <div className="flex flex-col gap-2 xl:flex-row xl:items-start">
-        <div className="rounded-lg border border-slate-200 bg-white p-2 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] md:shadow-none xl:w-60 xl:shrink-0">
+        <aside className="sticky bottom-[calc(3.25rem+env(safe-area-inset-bottom))] z-20 w-full shrink-0 space-y-2 md:bottom-auto md:top-20 md:w-60 md:self-start">
+        <div className="rounded-lg border border-slate-200 bg-white p-2 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] md:shadow-none">
           <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
             Team{picked?.name
               ? ` — ${picked.name} picked`
@@ -2331,48 +2219,6 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
               );
             })}
           </div>
-        </div>
-        {hasDupAlerts && (
-          <div className="max-h-[45vh] overflow-y-auto overscroll-contain rounded-lg border border-slate-200 bg-white p-2 md:max-h-[calc(100vh-120px)] xl:min-w-0 xl:flex-1">
-            <p className="mb-1.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-              <AlertTriangle size={11} /> Alert — duplicate station
-            </p>
-            <div className="space-y-2">
-              {dupAlertGroups.map((group) => {
-                if (group.alerts.length === 0) return null;
-                const style = dupAlertStyles[group.rule];
-                return (
-                  <section key={group.rule} className={cn("rounded border p-1.5", style.section)}>
-                    <p className={cn("mb-1 text-[9px] font-bold uppercase tracking-wider", style.heading)}>
-                      {group.title}
-                    </p>
-                    <ul className="space-y-1">
-                      {group.alerts.map((a) => (
-                        <li
-                          key={`${a.rule}-${a.name}-${a.station}-${a.dates.join("-")}`}
-                          className={cn("rounded bg-white/80 px-1.5 py-1 text-[10px] leading-tight ring-1", style.item)}
-                        >
-                          <span className="font-bold">{a.name}</span> shoots{" "}
-                          <span className="font-semibold">{a.station}</span>{" "}
-                          {a.rule === "sameDay"
-                            ? "in both shifts on the same day"
-                            : a.rule === "consecutive"
-                              ? `${a.dates.length} days in a row`
-                              : "on non-consecutive days"}
-                          <span className={cn("block", style.detail)}>
-                            {a.rule === "sameDay"
-                              ? `${fmtAlertDays(a.dates)} — ${(a.shifts || []).map((si) => `Shift ${si + 1}`).join(" + ")}`
-                              : fmtAlertDays(a.dates)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                );
-              })}
-            </div>
-          </div>
-        )}
         </div>
         </aside>
       )}
