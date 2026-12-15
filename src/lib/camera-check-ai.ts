@@ -24,7 +24,11 @@ export interface CameraCheckExtraction {
   clockLocation: string | null;
   /** The 5-character check-in code shown on the clock screen's white sticker. */
   challengeCode: string | null;
+  /** AM/PM marker exactly as shown next to the clock time, if the screen uses
+      12-hour format — conversion to 24h happens in code, never by the model. */
+  clockMeridiem: "AM" | "PM" | null;
   cameraTime: string | null;
+  cameraMeridiem: "AM" | "PM" | null;
   cameraTimePrecision: "seconds" | "minutes" | null;
   cameraDate: string | null;
   formatRaw: string | null;
@@ -68,8 +72,8 @@ function buildPrompt(spec: CameraSpec): string {
 You receive one or more phone photos belonging to ONE submission. Analyze ALL of them together and extract structured data.
 
 Key things to look for:
-1. In the photo shown on the camera screen (playback): a clock/website time display (e.g. time.is) showing HH:MM:SS and often a date. Extract as clockTime/clockDate.
-2. The camera's OWN playback overlay: usually bottom or top of screen — a date and time the photo was taken (may be 12h with AM/PM — convert to 24h). Extract as cameraTime/cameraDate. IMPORTANT: some cameras only display HH:MM without seconds. If seconds are visible in the camera overlay, set cameraTimePrecision to "seconds"; if the overlay shows only hours and minutes, set it to "minutes" and report cameraTime as HH:MM:00.
+1. In the photo shown on the camera screen (playback): a clock/website time display (e.g. time.is) showing HH:MM:SS and often a date. Extract as clockTime/clockDate. CRITICAL: copy the time digits EXACTLY as displayed — do NOT convert between 12h and 24h, do not reformat. If an AM or PM marker is visible near the time, report it separately as clockMeridiem; if the display is 24-hour or no marker is visible, use null.
+2. The camera's OWN playback overlay: usually bottom or top of screen — a date and time the photo was taken (may be 12h with AM/PM). Extract as cameraTime/cameraDate — again copy the digits EXACTLY as shown with no conversion, and report a visible AM/PM marker as cameraMeridiem (null for 24-hour overlays). IMPORTANT: some cameras only display HH:MM without seconds. If seconds are visible in the camera overlay, set cameraTimePrecision to "seconds"; if the overlay shows only hours and minutes, set it to "minutes" and report cameraTime as HH:MM:00.
 3. If the clock website shows a location or timezone (e.g. time.is shows "Time in Houston, Texas, United States now:"), extract that location text as clockLocation.
 3b. The clock screen may show a small white sticker-like label reading "CHECK-IN CODE" with a 5-character code of capital letters and digits (e.g. K7M2X) — extract those 5 characters exactly as challengeCode. This is critical: read them carefully, character by character. If no such sticker is visible, use null.
 4. Image quality/format indicators near the playback info — Sony shows things like "JSTD 14M" (JPEG standard 14 megapixels), "RAW", "R+J" etc. Extract the raw text as formatRaw, the size as imageSize, and aspect ratio like "3:2" as aspectRatio. IMPORTANT: using your knowledge of the declared camera model's image-size options, infer the pixel dimensions (width x height) that the visible size setting produces on this body — e.g. if a Sony A7 IV shows "14M" that is its M size at 4608x3072. Report as imageSizeDimensions like "4608x3072". If you don't know this camera's size options, use null — do not guess.
@@ -86,12 +90,14 @@ Be conservative: if text is uncertain, still give your best reading but lower th
 Respond with ONLY JSON matching this schema:
 {
   "images": [{"index": 0, "type": "playback|settings|other", "legibility": "good|poor|unreadable", "notes": "short"}],
-  "clockTime": "HH:MM:SS or null",
+  "clockTime": "time digits exactly as displayed e.g. 12:34:58, or null",
+  "clockMeridiem": "AM or PM if visible, else null",
   "clockDate": "YYYY-MM-DD or null",
   "clockSource": "e.g. time.is or null",
   "clockLocation": "location text shown on clock site e.g. Houston, Texas or null",
   "challengeCode": "the 5-character code from the white CHECK-IN CODE sticker e.g. K7M2X, or null",
-  "cameraTime": "HH:MM:SS or null",
+  "cameraTime": "time digits exactly as displayed, or null",
+  "cameraMeridiem": "AM or PM if visible, else null",
   "cameraTimePrecision": "seconds or minutes or null",
   "cameraDate": "YYYY-MM-DD or null",
   "formatRaw": "raw format/quality text e.g. JSTD or null",
@@ -174,11 +180,30 @@ function norm(s: string | null): string {
   return (s || "").toUpperCase().replace(/[\s\-_.]+/g, "");
 }
 
-function hmsToSec(t: string | null): number | null {
+/** Convert an extracted time to seconds-of-day in 24h, applying the AM/PM
+    marker deterministically — 12 AM is hour 0, 12 PM is hour 12. Guards
+    against a model that converted anyway despite instructions: a 13+ hour
+    with a PM marker is already 24h, and AM is only adjusted at exactly 12. */
+function toSec24(t: string | null, meridiem: "AM" | "PM" | null | undefined): number | null {
   if (!t) return null;
   const m = t.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
   if (!m) return null;
-  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] || 0);
+  let h = Number(m[1]);
+  if (meridiem === "AM" && h === 12) h = 0;
+  else if (meridiem === "PM" && h < 12) h += 12;
+  return h * 3600 + Number(m[2]) * 60 + Number(m[3] || 0);
+}
+
+/** 24h-normalized rendering of an extracted time, for check details. */
+function fmt24(t: string | null, meridiem: "AM" | "PM" | null | undefined): string {
+  if (!t) return "?";
+  const sec = toSec24(t, meridiem);
+  if (sec === null) return t;
+  const h = Math.floor(sec / 3600);
+  const mm = Math.floor((sec % 3600) / 60);
+  const ss = sec % 60;
+  const base = `${String(h).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
+  return meridiem ? `${base} (from ${t} ${meridiem})` : base;
 }
 
 function conf(extraction: CameraCheckExtraction, key: string): number {
@@ -240,8 +265,8 @@ export function validateExtraction(
 
   // 1. Time sync: clockTime vs cameraTime within ±1s
   {
-    const a = hmsToSec(ex.clockTime);
-    const b = hmsToSec(ex.cameraTime);
+    const a = toSec24(ex.clockTime, ex.clockMeridiem);
+    const b = toSec24(ex.cameraTime, ex.cameraMeridiem);
     if (a === null || b === null) {
       checks.push({
         key: "time",
@@ -261,7 +286,7 @@ export function validateExtraction(
         key: "time",
         label: "Clock synchronized",
         status: diff <= passLimit ? "pass" : diff <= warnLimit ? "warn" : "fail",
-        detail: `Clock ${ex.clockTime} vs camera ${ex.cameraTime} — ${diff}s apart${precNote}`,
+        detail: `Clock ${fmt24(ex.clockTime, ex.clockMeridiem)} vs camera ${fmt24(ex.cameraTime, ex.cameraMeridiem)} — ${diff}s apart${precNote}`,
       });
     }
   }
