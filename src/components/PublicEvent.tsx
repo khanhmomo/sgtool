@@ -29,6 +29,7 @@ import {
 import { Badge, Card } from "@/components/ui";
 import { STATUS_META, SPORT_META } from "@/lib/design";
 import { fmtDate, isImageMime, isPdfMime, cn, spotMapUrl, dateRangeYmd } from "@/lib/utils";
+import { challengeCode } from "@/lib/challenge-code";
 import { extractCoords, isShortMapLink } from "@/lib/coords";
 import type { ParsedCoords } from "@/lib/coords";
 import tzLookup from "tz-lookup";
@@ -36,6 +37,7 @@ import Markdown from "@/components/Markdown";
 import { FileTypeBadge, Lightbox, PdfViewer } from "@/components/FileViewers";
 import type { EventDTO, FileDTO, TacticRow } from "@/types";
 import { HyroxPublicView } from "@/components/workspace/HyroxTactic";
+import CameraCheckForm from "@/components/CameraCheckForm";
 
 const CourseMap = dynamic(() => import("@/components/CourseMap"), { ssr: false });
 const WeatherForecast = dynamic(() => import("@/components/WeatherForecast"), { ssr: false });
@@ -230,11 +232,16 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
     }
   })();
 
-  // Tick the camera-check clock at 250ms so seconds flip promptly
+  // Tick the camera-check clock just after each second rollover so digits swap sharply
   useEffect(() => {
     if (!clockOpen) return;
-    const t = setInterval(() => setNow(new Date()), 250);
-    return () => clearInterval(t);
+    let t: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      setNow(new Date());
+      t = setTimeout(tick, 1000 - (Date.now() % 1000) + 20);
+    };
+    t = setTimeout(tick, 1000 - (Date.now() % 1000) + 20);
+    return () => clearTimeout(t);
   }, [clockOpen]);
 
   async function sendRequest() {
@@ -884,46 +891,77 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
         </div>
       )}
 
-      {/* Camera check — atomic-clock modal for syncing camera time */}
+      {/* Camera check — 4:3 clock frame to photograph + check-in form */}
       {clockOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/95 p-4"
+          className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/95"
           onClick={() => setClockOpen(false)}
         >
-          <div className="w-full max-w-md text-center" onClick={(e) => e.stopPropagation()}>
-            <p className="text-xs font-bold uppercase tracking-[0.3em] text-blue-400">Camera check</p>
-            {eventTz ? (
-              <>
-                <p className="mt-6 whitespace-nowrap font-mono text-5xl font-bold tabular-nums text-white md:text-6xl">
-                  {now
-                    .toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true, timeZone: eventTz })
-                    .replace(/ ?([AP]M)$/i, "")}
-                  <span className="ml-2 text-3xl font-semibold text-blue-400 md:text-4xl">
-                    {now.toLocaleTimeString("en-US", { hour: "numeric", hour12: true, timeZone: eventTz }).replace(/^\d+ ?/i, "")}
-                  </span>
+          <div className="flex min-h-full items-center justify-center p-3 md:p-6">
+          <div
+            className="mx-auto w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-2xl md:grid md:w-[94vw] md:max-w-[1500px] md:grid-cols-[1.2fr_1fr]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* 4:3 frame — sized for a camera frame, photographed instead of time.is */}
+            <div className="bg-slate-950 px-3 pb-3 pt-4 md:flex md:flex-col md:justify-center md:px-8 md:py-8">
+              {eventTz ? (
+                <div className="mx-auto flex aspect-[4/3] w-full flex-col items-center justify-center rounded-md border border-slate-700 bg-black px-2">
+                  <p className="whitespace-nowrap font-mono font-bold tabular-nums text-white text-[clamp(2.25rem,5.5vw,7rem)]">
+                    {now
+                      .toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true, timeZone: eventTz })
+                      .replace(/ ?([AP]M)$/i, "")}
+                    <span className="ml-2 font-semibold text-blue-400 text-[clamp(1.2rem,3vw,4rem)]">
+                      {now.toLocaleTimeString("en-US", { hour: "numeric", hour12: true, timeZone: eventTz }).replace(/^\d+ ?/i, "")}
+                    </span>
+                  </p>
+                  <p className="mt-3 text-center font-mono text-slate-300 text-[clamp(0.85rem,1.8vw,1.8rem)]">
+                    {now.toLocaleDateString("en-GB", { weekday: "long", year: "numeric", month: "long", day: "numeric", timeZone: eventTz })}
+                  </p>
+                  <p className="mt-3 flex items-center justify-center gap-1.5 text-center font-semibold text-slate-400 text-[clamp(0.75rem,1.4vw,1.4rem)]">
+                    <MapPin size={13} className="shrink-0 text-blue-400 md:h-5 md:w-5" />
+                    {[event.location, event.country].filter(Boolean).join(", ") || event.name}
+                  </p>
+                  <p className="mt-1 text-slate-600 text-[clamp(0.65rem,1vw,1rem)]">
+                    {eventTz.replace(/_/g, " ")}
+                  </p>
+                  {/* Challenge-code sticker — proves the photo was taken fresh,
+                      off this event's clock, within the last few minutes */}
+                  {(() => {
+                    const code = challengeCode(event.shareSlug || event.id);
+                    return (
+                      <div className="mt-[clamp(0.5rem,1.5vw,1.25rem)] rounded-[3px] bg-white px-[clamp(0.6rem,1.4vw,1.1rem)] py-[clamp(0.3rem,0.8vw,0.6rem)] shadow-[0_1px_4px_rgba(0,0,0,0.6)]">
+                        <p className="text-center font-mono font-bold uppercase leading-none tracking-[0.08em] text-slate-500 text-[clamp(0.45rem,0.8vw,0.7rem)]">
+                          Check-in code
+                        </p>
+                        <p className="mt-[2px] text-center font-mono font-black leading-none tracking-[0.22em] text-black text-[clamp(0.95rem,2.4vw,2rem)]">
+                          {code}
+                        </p>
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : (
+                <p className="rounded-md border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm font-semibold text-amber-300">
+                  Event location unavailable — ask your team leader to set the venue map link so this clock shows local event time.
                 </p>
-                <p className="mt-4 font-mono text-lg text-slate-300">
-                  {now.toLocaleDateString("en-GB", { weekday: "long", year: "numeric", month: "long", day: "numeric", timeZone: eventTz })}
-                </p>
-              </>
-            ) : (
-              <p className="mt-8 rounded-md border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm font-semibold text-amber-300">
-                Event location unavailable — ask your team leader to set the venue map link so this clock shows local event time.
-              </p>
-            )}
-            <p className="mt-6 flex items-center justify-center gap-1.5 text-sm font-semibold text-slate-400">
-              <MapPin size={14} className="text-blue-400" />
-              {[event.location, event.country].filter(Boolean).join(", ") || event.name}
-            </p>
-            <p className="mt-1 text-[11px] text-slate-500">
-              {eventTz && `Event local time · ${eventTz.replace(/_/g, " ")}`}
-            </p>
-            <button
-              onClick={() => setClockOpen(false)}
-              className="mt-8 rounded-md bg-slate-800 px-6 py-2.5 text-xs font-semibold text-white hover:bg-slate-700"
-            >
-              Close
-            </button>
+              )}
+              <ol className="mt-3 list-decimal space-y-1 pl-5 text-[11px] leading-relaxed text-slate-400 md:text-sm">
+                <li>Set your camera clock to match this time exactly, then photograph this screen <b className="text-slate-300">with your camera</b></li>
+                <li>Use your phone to photograph the camera playback screen (date/time + JPEG info) and the settings screen (AWB, DRO)</li>
+                <li>Upload those photos below — one or two per camera</li>
+              </ol>
+            </div>
+
+            <div className="px-4 py-4 md:px-7 md:py-7">
+              <CameraCheckForm submitUrl={`/api/public/camera-check/${event.shareSlug}`} />
+              <button
+                onClick={() => setClockOpen(false)}
+                className="mt-4 w-full rounded-md border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
+          </div>
           </div>
         </div>
       )}

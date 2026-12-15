@@ -3,7 +3,7 @@ import { promises as fs } from "fs";
 import { Event, FileDoc, Template } from "@/lib/models";
 
 /** Delete one FileDoc's stored object (blob or local disk). */
-async function removeStoredObject(url: string) {
+export async function removeStoredObject(url: string) {
   try {
     if (process.env.BLOB_READ_WRITE_TOKEN && url.startsWith("http")) {
       const { del } = await import("@vercel/blob");

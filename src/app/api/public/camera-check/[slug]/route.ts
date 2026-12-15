@@ -1,0 +1,187 @@
+import { NextResponse } from "next/server";
+import { connectDB } from "@/lib/db";
+import { Event, CameraCheckSubmission } from "@/lib/models";
+import { analyzeCameraCheck, type CameraCheckAnalysis } from "@/lib/camera-check-ai";
+import { specForBrandModel } from "@/lib/camera-specs";
+import { acceptableChallengeCodes } from "@/lib/challenge-code";
+import { storeFile } from "@/lib/storage";
+
+type Ctx = { params: Promise<{ slug: string }> };
+
+export const maxDuration = 60;
+
+// POST /api/public/camera-check/[slug] — photographer check-in from the public
+// event page. No auth: the unguessable share slug is the capability. Multipart:
+//   acronym, cameraCount
+//   per camera i: brand_i, model_i, purpose_i, photos_i (1-3 images)
+export async function POST(req: Request, ctx: Ctx) {
+  const { slug } = await ctx.params;
+
+  if (!process.env.GEMINI_API_KEY) {
+    return NextResponse.json({ error: "Camera check is temporarily unavailable" }, { status: 500 });
+  }
+
+  const form = await req.formData().catch(() => null);
+  if (!form) return NextResponse.json({ error: "Invalid form data" }, { status: 400 });
+
+  const acronym = String(form.get("acronym") || "").trim().toUpperCase();
+  const cameraCount = Number(form.get("cameraCount") || 0);
+
+  if (!acronym) return NextResponse.json({ error: "Please enter your acronym" }, { status: 400 });
+  if (!cameraCount || cameraCount < 1 || cameraCount > 5) {
+    return NextResponse.json({ error: "1–5 cameras required" }, { status: 400 });
+  }
+
+  await connectDB();
+  const event = await Event.findOne({ shareSlug: slug });
+  if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
+
+  // Acronym must match a roster member — otherwise the TL can't link the submission
+  const roster = (event.photographers || []) as { id: string; acronym?: string; acronymAuto?: boolean }[];
+  const match = roster.find((p) => (p.acronym || "").toUpperCase() === acronym && !p.acronymAuto);
+  if (!match) {
+    return NextResponse.json(
+      { error: `Acronym "${acronym}" is not on the team list — check spelling or ask your team leader` },
+      { status: 400 }
+    );
+  }
+
+  const eventLocation = [event.location, event.country].filter(Boolean).join(", ") || undefined;
+
+  interface CamWork {
+    brand: string;
+    model: string;
+    purpose: "hand" | "ls";
+    photos: { url: string; filename: string; mime: string; size: number }[];
+    analysis: CameraCheckAnalysis | null;
+    coreDone: boolean;
+    error: string;
+    _images: { data: Buffer; mime: string }[];
+  }
+  const cameras: CamWork[] = [];
+  for (let i = 0; i < cameraCount; i++) {
+    const brand = String(form.get(`brand_${i}`) || "").trim();
+    const model = String(form.get(`model_${i}`) || "").trim();
+    const purpose = String(form.get(`purpose_${i}`) || "hand") === "ls" ? "ls" : "hand";
+    const files = form.getAll(`photos_${i}`).filter((f): f is File => f instanceof File);
+
+    if (!brand || !model) {
+      return NextResponse.json({ error: `Camera ${i + 1}: brand and model are required` }, { status: 400 });
+    }
+    if (!files.length) {
+      return NextResponse.json({ error: `Camera ${i + 1}: at least one photo is required` }, { status: 400 });
+    }
+    if (files.length > 3) {
+      return NextResponse.json({ error: `Camera ${i + 1}: maximum 3 photos` }, { status: 400 });
+    }
+
+    const images = [];
+    for (const file of files) {
+      if (!file.type.startsWith("image/")) {
+        return NextResponse.json({ error: `Camera ${i + 1}: ${file.name} is not an image` }, { status: 400 });
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        return NextResponse.json({ error: `Camera ${i + 1}: ${file.name} is too large` }, { status: 400 });
+      }
+      images.push({ file, data: Buffer.from(await file.arrayBuffer()), mime: file.type || "image/jpeg" });
+    }
+
+    const photos = [];
+    for (const img of images) {
+      photos.push(await storeFile(img.file));
+    }
+
+    cameras.push({
+      brand,
+      model,
+      purpose,
+      photos,
+      analysis: null,
+      coreDone: false,
+      error: "",
+      // buffers kept in memory for the background analysis pass
+      _images: images.map((img) => ({ data: img.data, mime: img.mime })),
+    });
+  }
+
+  // Validate every camera synchronously and in parallel — the photographer is
+  // standing there waiting, and fast feedback is what makes auto-accept safe:
+  // problems get fixed and reshot on the spot.
+  const analyzed = await Promise.all(
+    cameras.map(async (cam) => {
+      let analysis: CameraCheckAnalysis | null = null;
+      let error = "";
+      try {
+        analysis = await analyzeCameraCheck(cam._images, specForBrandModel(cam.brand, cam.model), {
+          eventLocation,
+          manualSpec: true,
+          challengeCodes: acceptableChallengeCodes(event.shareSlug || String(event._id)),
+        });
+      } catch (e) {
+        error = e instanceof Error ? e.message : "Analysis failed";
+      }
+      return {
+        brand: cam.brand, model: cam.model, purpose: cam.purpose, photos: cam.photos,
+        analysis,
+        // auto-accept only when literally every emitted check is green —
+        // warnings, unknowns and non-core failures all hold the camera back
+        coreDone: analysis?.overall === "pass",
+        error,
+      };
+    })
+  );
+
+  const allDone = analyzed.length > 0 && analyzed.every((c) => c.coreDone);
+  const anyFail = analyzed.some(
+    (c) => c.error || c.analysis?.overall === "fail" || c.analysis?.overall === "retake"
+  );
+
+  // Three-way outcome:
+  //  - every camera fully clean          → auto-accept, nobody reviews anything
+  //  - clear failures somewhere          → auto-deny with the fix-list as the
+  //    reason; the photographer was already told on the spot, so no email
+  //  - warnings/ambiguities only         → stays pending for the TL — these are
+  //    the cases a human genuinely needs to judge
+  const failedDetails = analyzed
+    .flatMap((c, i) => {
+      const fails = (c.analysis?.checks || []).filter((ch) => ch.status === "fail");
+      if (c.error) return [`Camera ${i + 1} (${c.brand} ${c.model}): analysis failed — ${c.error}`];
+      return fails.map((f) => `Camera ${i + 1} (${c.brand} ${c.model}): ${f.detail}`);
+    })
+    .slice(0, 12);
+  const review = allDone
+    ? { status: "accepted", reason: "", by: "auto", at: Date.now(), wasAccepted: true }
+    : anyFail
+      ? { status: "denied", reason: failedDetails.join("\n").slice(0, 2000), by: "auto", at: Date.now() }
+      : { status: "pending", reason: "", by: "", at: 0 };
+
+  const doc = await CameraCheckSubmission.create({
+    acronym,
+    source: String(event._id),
+    photographerId: match.id,
+    eventLocation: eventLocation || "",
+    cameras: analyzed,
+    allDone,
+    review,
+  });
+
+  return NextResponse.json({
+    ok: true,
+    submissionId: String(doc._id),
+    allDone,
+    cameras: analyzed.map((c) => ({
+      brand: c.brand,
+      model: c.model,
+      purpose: c.purpose,
+      coreDone: c.coreDone,
+      error: c.error,
+      analysis: c.analysis
+        ? {
+            overall: c.analysis.overall,
+            summary: c.analysis.summary,
+            checks: c.analysis.checks,
+          }
+        : null,
+    })),
+  });
+}

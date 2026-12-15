@@ -122,8 +122,42 @@ const PreferenceSchema = new Schema(
   { timestamps: true }
 );
 
+
+// ── Camera-check submission (photographer check-in log) ────────────────────
+const CameraCheckSubmissionSchema = new Schema(
+  {
+    acronym: { type: String, required: true, uppercase: true, trim: true, index: true },
+    // "test" for the standalone test pages, later the event id
+    source: { type: String, default: "test", index: true },
+    // cameras[i]: { brand, model, purpose: "hand"|"ls", photos: [{url,filename,mime,size}],
+    //               analysis: CameraCheckAnalysis, coreDone: boolean, error?: string }
+    cameras: { type: [Schema.Types.Mixed], default: [] },
+    allDone: { type: Boolean, default: false },
+    // Matched roster photographer id (by acronym) when submitted for a real event
+    photographerId: { type: String, default: "", index: true },
+    eventLocation: { type: String, default: "" },
+    // TL review: pending until accepted/denied. Denied expects a resubmission.
+    review: {
+      type: {
+        status: { type: String, enum: ["pending", "accepted", "denied"], default: "pending" },
+        reason: { type: String, default: "" },
+        by: { type: String, default: "" },
+        at: { type: Number, default: 0 },
+        // sticky once true — survives revoke, so a later deny knows this
+        // photographer believes they are checked in and must be emailed
+        wasAccepted: { type: Boolean, default: false },
+      },
+      default: { status: "pending", reason: "", by: "", at: 0 },
+    },
+  },
+  { timestamps: true }
+);
+
 export const User = mongoose.models.User || mongoose.model("User", UserSchema);
 export const Event = mongoose.models.Event || mongoose.model("Event", EventSchema);
 export const Template = mongoose.models.Template || mongoose.model("Template", TemplateSchema);
 export const FileDoc = mongoose.models.FileDoc || mongoose.model("FileDoc", FileSchema);
 export const Preference = mongoose.models.Preference || mongoose.model("Preference", PreferenceSchema);
+export const CameraCheckSubmission =
+  mongoose.models.CameraCheckSubmission ||
+  mongoose.model("CameraCheckSubmission", CameraCheckSubmissionSchema);

@@ -1,5 +1,5 @@
 import { connectDB } from "@/lib/db";
-import { Event } from "@/lib/models";
+import { Event, CameraCheckSubmission } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { validCameraKey } from "@/lib/camera-key";
 import mongoose from "mongoose";
@@ -29,6 +29,7 @@ export async function GET(req: Request, ctx: Ctx) {
 
   const enc = new TextEncoder();
   let watcher: ReturnType<ReturnType<typeof mongoose.connection.collection>["watch"]> | undefined;
+  let watcher2: ReturnType<ReturnType<typeof mongoose.connection.collection>["watch"]> | undefined;
   let hb: ReturnType<typeof setInterval> | undefined;
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -37,7 +38,8 @@ export async function GET(req: Request, ctx: Ctx) {
       };
       // Initial snapshot so late joiners don't wait for the next change
       const doc = await Event.findById(id).select("cameraCheck").lean();
-      send({ checks: doc?.cameraCheck || {} });
+      const subs = await CameraCheckSubmission.find({ source: id }).sort({ createdAt: -1 }).lean();
+      send({ checks: doc?.cameraCheck || {}, submissions: JSON.parse(JSON.stringify(subs)) });
       try {
         watcher = mongoose.connection
           .collection("events")
@@ -48,18 +50,33 @@ export async function GET(req: Request, ctx: Ctx) {
         });
         watcher.on("error", () => { /* change stream unavailable — clients fall back to polling */ });
       } catch { /* watch unsupported (e.g. standalone local mongo) — snapshot already sent */ }
+      // Photographer check-in submissions live in their own collection — push
+      // the refreshed list whenever one is created or reviewed for this event
+      try {
+        watcher2 = mongoose.connection
+          .collection("camerachecksubmissions")
+          .watch([{ $match: { "fullDocument.source": id } }], { fullDocument: "updateLookup" });
+        const pushSubs = async () => {
+          const fresh = await CameraCheckSubmission.find({ source: id }).sort({ createdAt: -1 }).lean();
+          send({ submissions: JSON.parse(JSON.stringify(fresh)) });
+        };
+        watcher2.on("change", () => void pushSubs().catch(() => {}));
+        watcher2.on("error", () => { /* fallback: client polling */ });
+      } catch { /* watch unsupported — snapshot already sent */ }
       hb = setInterval(() => {
         try { controller.enqueue(enc.encode(": hb\n\n")); } catch { /* closed */ }
       }, 20000);
       req.signal.addEventListener("abort", () => {
         if (hb) clearInterval(hb);
         void watcher?.close();
+        void watcher2?.close();
         try { controller.close(); } catch { /* closed */ }
       });
     },
     cancel() {
       if (hb) clearInterval(hb);
       void watcher?.close();
+      void watcher2?.close();
     },
   });
   return new Response(stream, {
