@@ -5,9 +5,10 @@ import { Event, FileDoc, Template } from "@/lib/models";
 /** Delete one FileDoc's stored object (blob or local disk). */
 export async function removeStoredObject(url: string) {
   try {
-    if (process.env.BLOB_READ_WRITE_TOKEN && url.startsWith("http")) {
-      const { del } = await import("@vercel/blob");
-      await del(url);
+    const { r2KeyFromUrl, r2Delete } = await import("@/lib/storage");
+    const r2Key = r2KeyFromUrl(url);
+    if (r2Key) {
+      await r2Delete(r2Key);
     } else if (url.startsWith("/uploads/")) {
       await fs.unlink(path.join(process.cwd(), "public", url)).catch(() => {});
     }

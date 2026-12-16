@@ -1,6 +1,4 @@
 import { NextResponse } from "next/server";
-import { promises as fs } from "fs";
-import path from "path";
 import { connectDB } from "@/lib/db";
 import { Event, FileDoc } from "@/lib/models";
 import { serializeFile } from "@/lib/serialize";
@@ -47,14 +45,10 @@ export async function DELETE(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "File not found" }, { status: 404 });
   }
 
-  // Best-effort removal of the stored object
+  // Best-effort removal of the stored object (R2 / blob / local)
   try {
-    if (process.env.BLOB_READ_WRITE_TOKEN && doc.url.startsWith("http")) {
-      const { del } = await import("@vercel/blob");
-      await del(doc.url);
-    } else if (doc.url.startsWith("/uploads/")) {
-      await fs.unlink(path.join(process.cwd(), "public", doc.url)).catch(() => {});
-    }
+    const { removeStoredObject } = await import("@/lib/files");
+    await removeStoredObject(doc.url);
   } catch (e) {
     console.error("file delete storage", e); // still remove metadata
   }

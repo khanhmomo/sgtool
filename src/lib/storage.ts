@@ -2,8 +2,10 @@ import { promises as fs } from "fs";
 import path from "path";
 import crypto from "crypto";
 
-// File storage: Vercel Blob in production (BLOB_READ_WRITE_TOKEN),
-// local public/uploads fallback for development.
+// File storage: Cloudflare R2 (R2_* env vars), local public/uploads
+// fallback for development. R2 is S3-compatible; objects are publicly
+// served through the bucket's public base URL (R2_PUBLIC_BASE_URL, no
+// trailing slash).
 
 const ALLOWED: Record<string, string> = {
   "application/pdf": ".pdf",
@@ -36,6 +38,53 @@ export interface StoredFile {
   size: number;
 }
 
+function r2Config() {
+  const accountId = process.env.R2_ACCOUNT_ID;
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
+  const bucket = process.env.R2_BUCKET_NAME;
+  const publicBase = (process.env.R2_PUBLIC_BASE_URL || "").replace(/\/+$/, "");
+  if (!accountId || !accessKeyId || !secretAccessKey || !bucket || !publicBase) return null;
+  return { accountId, accessKeyId, secretAccessKey, bucket, publicBase };
+}
+
+export function r2Enabled() {
+  return r2Config() !== null;
+}
+
+async function r2Put(key: string, body: ArrayBuffer | Uint8Array, contentType: string) {
+  const cfg = r2Config();
+  if (!cfg) throw new Error("R2 is not configured");
+  const { AwsClient } = await import("aws4fetch");
+  const client = new AwsClient({ accessKeyId: cfg.accessKeyId, secretAccessKey: cfg.secretAccessKey });
+  const endpoint = `https://${cfg.accountId}.r2.cloudflarestorage.com/${cfg.bucket}/${key}`;
+  const res = await client.fetch(endpoint, {
+    method: "PUT",
+    body: body as BodyInit,
+    headers: { "content-type": contentType },
+  });
+  if (!res.ok) throw new Error(`R2 upload failed (${res.status})`);
+  return `${cfg.publicBase}/${key}`;
+}
+
+async function r2Delete(key: string) {
+  const cfg = r2Config();
+  if (!cfg) return;
+  const { AwsClient } = await import("aws4fetch");
+  const client = new AwsClient({ accessKeyId: cfg.accessKeyId, secretAccessKey: cfg.secretAccessKey });
+  const endpoint = `https://${cfg.accountId}.r2.cloudflarestorage.com/${cfg.bucket}/${key}`;
+  await client.fetch(endpoint, { method: "DELETE" }).catch(() => {});
+}
+
+/** Extract the object key from a public R2 URL we issued, or null. */
+export function r2KeyFromUrl(url: string): string | null {
+  const cfg = r2Config();
+  if (!cfg) return null;
+  return url.startsWith(`${cfg.publicBase}/`) ? url.slice(cfg.publicBase.length + 1) : null;
+}
+
+export { r2Delete };
+
 export async function storeFile(file: File): Promise<StoredFile> {
   const err = validateUpload(file.name, file.type, file.size);
   if (err) throw new Error(err);
@@ -47,10 +96,10 @@ export async function storeFile(file: File): Promise<StoredFile> {
       .slice(-80) || "file";
   const key = `${crypto.randomUUID()}-${safeBase}`;
 
-  if (process.env.BLOB_READ_WRITE_TOKEN) {
-    const { put } = await import("@vercel/blob");
-    const blob = await put(key, file, { access: "public" });
-    return { url: blob.url, filename: file.name, mime: file.type, size: file.size };
+  if (r2Enabled()) {
+    const buf = await file.arrayBuffer();
+    const url = await r2Put(key, buf, file.type || "application/octet-stream");
+    return { url, filename: file.name, mime: file.type, size: file.size };
   }
 
   // Local fallback — files land in public/uploads (gitignored).
