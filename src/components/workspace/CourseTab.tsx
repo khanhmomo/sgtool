@@ -57,6 +57,23 @@ const SPOT_COLORS = [
 
 type EditingPosition = Position & { __isNew?: boolean; latText?: string; lngText?: string };
 
+/** Per-leg km marks for a coordinate — deduped, sorted, grouped by leg name.
+    Shared by the position rows and the photographer GPX log table. */
+function kmByLeg(legs: Parameters<typeof analyzePosition>[0], lat: number, lng: number): [string, number[]][] {
+  const an = analyzePosition(legs, lat, lng);
+  if (!an?.candidates?.length) return [];
+  const byLeg = new Map<string, number[]>();
+  for (const c of an.candidates) {
+    const arr = byLeg.get(c.legName) || [];
+    arr.push(c.km);
+    byLeg.set(c.legName, arr);
+  }
+  return [...byLeg.entries()].map(([n, ks]) => [
+    n,
+    [...new Set(ks.map((k) => +k.toFixed(1)))].sort((a, b) => a - b),
+  ]);
+}
+
 export default function CourseTab({ event, patch, saving }: TabProps) {
   const [positions, setPositions] = useLiveState<Position[]>(event.positions);
   const [preSpots, setPreSpots] = useLiveState<PreSpot[]>(event.preSpots || []);
@@ -803,25 +820,16 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
                   <Badge className="border-slate-200 bg-slate-50 text-slate-500">draft</Badge>
                 )}
                 {p.lat !== null && p.lng !== null && legs.length > 0 && (() => {
-                  const an = analyzePosition(legs, p.lat, p.lng);
-                  if (!an?.candidates?.length) return null;
-                  const byLeg = new Map<string, number[]>();
-                  for (const c of an.candidates) {
-                    const arr = byLeg.get(c.legName) || [];
-                    arr.push(c.km);
-                    byLeg.set(c.legName, arr);
-                  }
+                  const perLeg = kmByLeg(legs, p.lat, p.lng);
+                  if (!perLeg.length) return null;
                   return (
                     <div className="basis-full pl-1 text-[11px] leading-4 text-slate-400">
-                      {[...byLeg.entries()].map(([n, ks]) => {
-                        const uniq = [...new Set(ks.map((k) => +k.toFixed(1)))].sort((a, b) => a - b);
-                        return (
-                          <div key={n}>
-                            <span className="font-semibold text-slate-500">{n} map:</span>{" "}
-                            {uniq.map((k) => `${k} km`).join(" / ")}
-                          </div>
-                        );
-                      })}
+                      {perLeg.map(([n, ks]) => (
+                        <div key={n}>
+                          <span className="font-semibold text-slate-500">{n} map:</span>{" "}
+                          {ks.map((k) => `${k} km`).join(" / ")}
+                        </div>
+                      ))}
                     </div>
                   );
                 })()}
@@ -889,6 +897,7 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
                               <th className="px-2 py-1.5">Log</th>
                               <th className="px-2 py-1.5">Photographer</th>
                               <th className="px-2 py-1.5">Coordinates</th>
+                              {legs.length > 0 && <th className="px-2 py-1.5">On course</th>}
                               <th className="px-2 py-1.5">Accuracy</th>
                               <th className="px-2 py-1.5">Sent</th>
                               <th className="px-2 py-1.5" />
@@ -913,6 +922,18 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
                                     {l.lat.toFixed(5)}, {l.lng.toFixed(5)}
                                   </a>
                                 </td>
+                                {legs.length > 0 && (
+                                  <td className="whitespace-nowrap px-2 py-1.5 text-slate-500">
+                                    {kmByLeg(legs, l.lat, l.lng).length
+                                      ? kmByLeg(legs, l.lat, l.lng).map(([n, ks]) => (
+                                          <div key={n} className="leading-4">
+                                            <span className="font-semibold text-slate-600">{n}:</span>{" "}
+                                            {ks.map((k) => `${k} km`).join(" / ")}
+                                          </div>
+                                        ))
+                                      : <span className="text-slate-300">off course</span>}
+                                  </td>
+                                )}
                                 <td className={`whitespace-nowrap px-2 py-1.5 font-medium ${l.accuracy <= 10 ? "text-emerald-600" : "text-amber-600"}`}>
                                   ±{l.accuracy}m
                                 </td>
