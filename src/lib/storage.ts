@@ -58,10 +58,13 @@ async function r2Put(key: string, body: ArrayBuffer | Uint8Array, contentType: s
   const { AwsClient } = await import("aws4fetch");
   const client = new AwsClient({ accessKeyId: cfg.accessKeyId, secretAccessKey: cfg.secretAccessKey });
   const endpoint = `https://${cfg.accountId}.r2.cloudflarestorage.com/${cfg.bucket}/${key}`;
+  // Content-Length must be explicit — undici otherwise uses chunked encoding
+  // for some body types, and R2 rejects chunked PUTs with 411 Length Required.
+  const size = body instanceof ArrayBuffer ? body.byteLength : body.length;
   const res = await client.fetch(endpoint, {
     method: "PUT",
     body: body as BodyInit,
-    headers: { "content-type": contentType },
+    headers: { "content-type": contentType, "content-length": String(size) },
   });
   if (!res.ok) throw new Error(`R2 upload failed (${res.status})`);
   return `${cfg.publicBase}/${key}`;
