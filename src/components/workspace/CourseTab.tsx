@@ -447,12 +447,6 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
   const lineFor = (p: Position) =>
     `${p.photographer || p.id} — ${fmtDistances(p.distances)}`;
 
-  async function copyOne(p: Position) {
-    await navigator.clipboard.writeText(lineFor(p)).catch(() => {});
-    setCopiedId(p.id);
-    setTimeout(() => setCopiedId(null), 1500);
-  }
-
   async function copyAll() {
     const text = positions.map(lineFor).join("\n");
     await navigator.clipboard.writeText(text).catch(() => {});
@@ -801,22 +795,32 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
                   );
                 })()}
                 <div className="flex items-center gap-1">
+                  {p.distances.length > 0 && (
+                    <button
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(fmtDistances(p.distances)).catch(() => {});
+                        setCopiedId(p.id);
+                        setTimeout(() => setCopiedId(null), 1500);
+                      }}
+                      className="flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      {copiedId === p.id ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                      {copiedId === p.id ? "Copied" : "Copy KM info"}
+                    </button>
+                  )}
                   {p.lat !== null && p.lng !== null && (
                     <button
-                      title="Copy coordinates"
                       onClick={async () => {
                         await navigator.clipboard.writeText(`${p.lat}, ${p.lng}`).catch(() => {});
                         setCopiedId(`g:${p.id}`);
                         setTimeout(() => setCopiedId(null), 1500);
                       }}
-                      className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      className="flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
                     >
-                      {copiedId === `g:${p.id}` ? <Check size={14} className="text-emerald-600" /> : <MapPin size={14} />}
+                      {copiedId === `g:${p.id}` ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                      {copiedId === `g:${p.id}` ? "Copied" : "Copy coordinates"}
                     </button>
                   )}
-                  <button title="Copy line" onClick={() => copyOne(p)} className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
-                    {copiedId === p.id ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
-                  </button>
                   {p.lat !== null && p.lng !== null && (
                     <a
                       title="Open in Maps"
