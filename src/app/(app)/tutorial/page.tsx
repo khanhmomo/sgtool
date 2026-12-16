@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Camera,
   CalendarDays,
   CheckSquare,
   ClipboardList,
@@ -9,6 +10,7 @@ import {
   FolderOpen,
   ImageIcon,
   Library,
+  MapPin,
   Megaphone,
   Route,
   Search,
@@ -116,6 +118,7 @@ const NAV = [
   { id: "checklist", label: "Checklist" },
   { id: "settings", label: "Settings" },
   { id: "share", label: "Sharing" },
+  { id: "camera-check", label: "Camera check & GPX" },
   { id: "bookshelf", label: "Bookshelf" },
   { id: "other", label: "Search & tips" },
 ];
@@ -207,7 +210,6 @@ export default function TutorialPage() {
           <Section id="tabs" icon={<ClipboardList size={15} className="text-blue-600" />} title="Workspace tabs">
             <p>Every event opens into a tabbed workspace:</p>
             <Ul>
-              <li><b>Overview</b> — header, share button, section cards, key operational info.</li>
               <li><b>Briefing</b> — Markdown welcome note shown to photographers first.</li>
               <li><b>Information</b> — venue, hotels, room assignments.</li>
               <li><b>Team</b> — photographer roster + equipment, CSV import.</li>
@@ -215,6 +217,8 @@ export default function TutorialPage() {
               <li><b>Course &amp; Positions</b> — GPX map legs, photographer spots, pre-spots.</li>
               <li><b>Files</b> — uploads with photographer-visibility toggles.</li>
               <li><b>Checklist</b> — grouped to-do lists with progress.</li>
+              <li><b>Camera check</b> — photographer clock-sync submissions and validation results.</li>
+              <li><b>Analysis</b> — HYROX only; duplicate-station rotation review.</li>
               <li><b>Settings</b> — event details, co-leaders, share link, danger zone.</li>
             </Ul>
             <p className="text-xs text-slate-500">
@@ -513,8 +517,12 @@ export default function TutorialPage() {
                 ones.
               </li>
               <li>
-                Each position has a <b>copy line</b> button producing a compact text to
-                send photographers, plus a Street View preview.
+                <b>Copy KM info</b> / <b>Copy coordinates</b> on every row — one-click
+                text for the company system and photographer messages.
+              </li>
+              <li>
+                <b>Photographer GPX log</b> — check-ins sent from the field appear in a
+                live table under their spot (see Camera check &amp; GPX below).
               </li>
               <li><b>Pre-spots</b> — extra landmarks (parking, entrances) on the map.</li>
             </Ul>
@@ -645,9 +653,11 @@ export default function TutorialPage() {
               get a link like <code>/e/abc123</code>; send it via WhatsApp.
             </Step>
             <Step n={2}>
-              Photographers need <b>no account</b> — the page is read-only and
-              mobile-first: Briefing, Venue, published Tactic tabs (with category
-              tables), Course map, Files, Hotel, Team, Best-of.
+              Photographers need <b>no account</b> — the page is mobile-first:
+              Briefing, Venue, published Tactic tabs (with category tables), Course
+              map, Files, Hotel, Team, Best-of. Two buttons are interactive:{" "}
+              <b>Camera check</b> and <b>Send GPX</b> (outdoor events) — see the next
+              section.
             </Step>
             <Step n={3}>
               Publish deliberately — unpublished tactic tabs and hidden files stay
@@ -656,6 +666,73 @@ export default function TutorialPage() {
             <Step n={4}>
               Leaked link? Rotate it in Settings — the old URL stops working.
             </Step>
+          </Section>
+
+          <Section id="camera-check" icon={<Camera size={15} className="text-blue-600" />} title="Camera check & GPX logs"
+            visual={
+              <Mock caption="photographer view — camera check">
+                <div className="mx-auto max-w-[220px] space-y-1.5">
+                  <div className="rounded-md bg-slate-950 px-3 py-4 text-center">
+                    <p className="font-mono text-xl font-bold tracking-wider text-white">10:24:31 <span className="text-xs">AM</span></p>
+                    <p className="mt-1 text-[8px] uppercase tracking-widest text-slate-500">photograph this clock with every camera</p>
+                  </div>
+                  <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-white px-2 py-1.5">
+                    <Camera size={11} className="text-slate-400" />
+                    <span className="flex-1 text-[9px] font-semibold text-slate-700">Camera 1 — clock + screen photos</span>
+                    <span className="text-[8px] font-bold text-emerald-600">✓ accepted</span>
+                  </div>
+                  <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-white px-2 py-1.5">
+                    <MapPin size={11} className="text-blue-500" />
+                    <span className="flex-1 font-mono text-[9px] text-slate-700">MJD2 - Spot 4 (#1)</span>
+                    <span className="text-[8px] font-semibold text-emerald-600">±6m</span>
+                  </div>
+                </div>
+              </Mock>
+            }
+          >
+            <H>Camera check — clock-sync verification</H>
+            <Ul>
+              <li>
+                <b>Why it matters</b> — photos are sorted by timestamp; a camera clock
+                off by minutes scrambles the sequence across the whole team.
+              </li>
+              <li>
+                Photographers tap <b>Camera check</b> on the shared page, enter their
+                acronym, and photograph the on-screen clock (which shows their
+                check-in code) plus each camera&rsquo;s own time display.
+              </li>
+              <li>
+                <b>Validation is automatic</b> — the tool reads both photos, compares
+                the times, checks resolution and format, then accepts or denies with
+                reasons. No TL action needed; the photographer sees the result
+                immediately.
+              </li>
+              <li>
+                The <b>Camera check</b> workspace tab tracks who is verified, shows
+                per-camera pass/fail details, and allows manual review.
+              </li>
+            </Ul>
+            <H>Send GPX — on-location check-ins</H>
+            <Ul>
+              <li>
+                Outdoor events only. <b>Send GPX</b> captures the photographer&rsquo;s
+                phone GPS <b>once</b> — no tracking — after they pick hand camera or
+                automated camera (LS) and one of their assigned tactic spots.
+              </li>
+              <li>
+                Sends are named automatically by spot order — e.g.{" "}
+                <code>MJD2 - Spot 4 (#1)</code>; a repeat send increments the counter.
+              </li>
+              <li>
+                Logs appear <b>live</b> in Course &amp; Positions under the matching
+                spot — coordinates (tap to open in Maps), accuracy, send time. Compare
+                with the planned position; delete bad entries with the trash icon.
+              </li>
+              <li>
+                Accuracy matters — green (±10m or better) is trustworthy; amber means
+                the phone was indoors or in dense cover.
+              </li>
+            </Ul>
           </Section>
 
           <Section id="bookshelf" icon={<Library size={15} className="text-blue-600" />} title="Bookshelf">
