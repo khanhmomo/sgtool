@@ -60,7 +60,7 @@ type EditingPosition = Position & { __isNew?: boolean; latText?: string; lngText
 export default function CourseTab({ event, patch, saving }: TabProps) {
   const [positions, setPositions] = useLiveState<Position[]>(event.positions);
   const [preSpots, setPreSpots] = useLiveState<PreSpot[]>(event.preSpots || []);
-  const [chartOpen, setChartOpen] = useState(true);
+  const [chartOpen, setChartOpen] = useState(false);
   const [course, setCourse] = useLiveState(event.course);
   const [editing, setEditing] = useState<EditingPosition | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
