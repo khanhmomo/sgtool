@@ -261,6 +261,22 @@ export interface HyroxDayPlan {
 }
 
 
+/** One-shot location fix a photographer sends from the public page */
+export interface LocationLog {
+  id: string;
+  spot: string;
+  acronym: string;
+  photographerName: string;
+  type: "camera" | "ls";
+  lsIndex: number | null;
+  seq: number;
+  label: string;
+  lat: number;
+  lng: number;
+  accuracy: number;
+  sentAt: string;
+}
+
 export interface EventDTO {
   id: string;
   ownerId: string;
@@ -289,20 +305,7 @@ export interface EventDTO {
   photographers: Photographer[];
   positions: Position[];
   /** One-shot location fixes photographers send from the public page */
-  locationLogs?: {
-    id: string;
-    spot: string;
-    acronym: string;
-    photographerName: string;
-    type: "camera" | "ls";
-    lsIndex: number | null;
-    seq: number;
-    label: string;
-    lat: number;
-    lng: number;
-    accuracy: number;
-    sentAt: string;
-  }[];
+  locationLogs?: LocationLog[];
   preSpots: PreSpot[];
   tactic: TacticRow[];
   /** Only shown publicly when true — TLs draft before publishing */

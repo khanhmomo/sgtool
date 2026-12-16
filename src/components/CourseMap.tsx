@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { CourseLeg, Position, PreSpot } from "@/types";
+import type { CourseLeg, LocationLog, Position, PreSpot } from "@/types";
+import { haversineM } from "@/lib/geo";
 import { SPORT_META } from "@/lib/design";
 import { fmtDistances } from "@/lib/utils";
 import type L from "leaflet";
@@ -10,6 +11,8 @@ interface Props {
   legs: CourseLeg[];
   positions: Position[];
   preSpots?: PreSpot[];
+  /** Photographer location check-ins — clustered onto shared markers */
+  gpxLogs?: LocationLog[];
   showCourse?: boolean;
   showPositions?: boolean;
   selectedId?: string | null;
@@ -22,6 +25,27 @@ interface Props {
   height?: number;
 }
 
+/** Group logs whose fixes land within 25m of each other — same physical
+    spot means one marker, with the cluster centroid as its anchor. */
+function clusterLogs(logs: LocationLog[]): { lat: number; lng: number; logs: LocationLog[] }[] {
+  const clusters: { lat: number; lng: number; logs: LocationLog[] }[] = [];
+  for (const log of logs) {
+    const c = clusters.find((cl) => haversineM(cl.lat, cl.lng, log.lat, log.lng) <= 25);
+    if (c) {
+      c.logs.push(log);
+      c.lat = c.logs.reduce((sum, l) => sum + l.lat, 0) / c.logs.length;
+      c.lng = c.logs.reduce((sum, l) => sum + l.lng, 0) / c.logs.length;
+    } else {
+      clusters.push({ lat: log.lat, lng: log.lng, logs: [log] });
+    }
+  }
+  return clusters;
+}
+
+function esc(v: string): string {
+  return v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
 /**
  * Interactive course map (Leaflet + OSM tiles).
  * Renders GPX legs as colored polylines, start/finish flags, direction arrows,
@@ -31,6 +55,7 @@ export default function CourseMap({
   legs,
   positions,
   preSpots = [],
+  gpxLogs = [],
   showCourse = true,
   showPositions = true,
   selectedId,
@@ -174,6 +199,41 @@ export default function CourseMap({
       bounds.push([ps.lat, ps.lng]);
     });
 
+    // Photographer GPX check-ins — clustered blue badges; hover panel lists
+    // every log in the cluster, newest first
+    if (gpxLogs.length) {
+      for (const cl of clusterLogs(gpxLogs)) {
+        const size = cl.logs.length > 1 ? 26 : 22;
+        const icon = leaflet.divIcon({
+          className: "",
+          html: `<div style="background:#2563eb;color:#fff;width:${size}px;height:${size}px;border-radius:9999px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;font-size:${cl.logs.length > 1 ? 11 : 10}px;font-weight:800;font-family:inherit">${cl.logs.length > 1 ? cl.logs.length : "⌖"}</div>`,
+          iconSize: [size + 2, size + 2],
+          iconAnchor: [(size + 2) / 2, (size + 2) / 2],
+        });
+        const rows = [...cl.logs].reverse().map((l) => {
+          const tag = esc(l.label.split(" - ")[0]) + (l.seq > 1 ? ` (#${l.seq})` : "");
+          const who = esc(l.acronym) + (l.photographerName && l.photographerName !== l.acronym ? ` · ${esc(l.photographerName)}` : "");
+          const when = new Date(l.sentAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
+          const accColor = l.accuracy <= 10 ? "#059669" : "#d97706";
+          return `<div style="padding:4px 0;border-top:1px solid #e2e8f0">
+            <span style="font-weight:700;font-family:monospace">${tag}</span>
+            <span style="color:#475569"> ${who}</span><br/>
+            <span style="color:${accColor};font-weight:600">±${l.accuracy}m</span>
+            <span style="color:#94a3b8"> · ${when}</span>
+          </div>`;
+        }).join("");
+        const panel = `<div style="min-width:210px;max-width:280px;font-size:11px;line-height:1.4">
+          <div style="font-weight:800;padding-bottom:2px">GPX log${cl.logs.length > 1 ? `s (${cl.logs.length})` : ""} — ${esc(cl.logs[0].spot)}</div>
+          ${rows}
+        </div>`;
+        leaflet
+          .marker([cl.lat, cl.lng], { icon })
+          .bindTooltip(panel, { direction: "top", offset: [0, -14], opacity: 1 })
+          .addTo(posGroup);
+        bounds.push([cl.lat, cl.lng]);
+      }
+    }
+
     if (bounds.length && fittedLegsRef.current !== legs) {
       fittedLegsRef.current = legs;
       map.fitBounds(leaflet.latLngBounds(bounds).pad(0.12));
@@ -222,7 +282,7 @@ export default function CourseMap({
       renderLayers(leaflet);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [legs, positions, preSpots, showCourse, showPositions, selectedId, positionColors]);
+  }, [legs, positions, preSpots, gpxLogs, showCourse, showPositions, selectedId, positionColors]);
 
   // Elevation-chart hover dot — lightweight, updates without re-rendering layers
   useEffect(() => {

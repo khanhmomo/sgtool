@@ -82,6 +82,14 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
   // confirms server-side a moment later
   const [deletedLogs, setDeletedLogs] = useState<Set<string>>(new Set());
 
+  // Log table sorting — one setting shared by every position's table.
+  // Default: newest first, which is what matters during live operations.
+  const [logSort, setLogSort] = useState<{ key: "log" | "who" | "sent"; dir: 1 | -1 }>({ key: "sent", dir: -1 });
+
+  function toggleLogSort(key: "log" | "who" | "sent") {
+    setLogSort((cur) => (cur.key === key ? { key, dir: (cur.dir * -1) as 1 | -1 } : { key, dir: 1 }));
+  }
+
   // Live GPX logs — photographer sends are external writes that don't flow
   // through the workspace PATCH machinery, so they get their own lightweight
   // poll (small payload, every 4s) instead of relying on full-event sync.
@@ -116,6 +124,7 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
   /** Point under the elevation-chart cursor — mirrored as a dot on the map */
   const [hoverPt, setHoverPt] = useState<{ lat: number; lng: number } | null>(null);
   const [showPositions, setShowPositions] = useState(true);
+  const [showGpxLogs, setShowGpxLogs] = useState(true);
   const [showPreSpots, setShowPreSpots] = useState(true);
   const [showAddedSpots, setShowAddedSpots] = useState(true);
   const [addMode, setAddMode] = useState(false);
@@ -561,6 +570,15 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
                 />
                 Positions
               </label>
+              <label className="flex items-center gap-1.5 text-xs text-slate-500">
+                <input
+                  type="checkbox"
+                  checked={showGpxLogs}
+                  onChange={(e) => setShowGpxLogs(e.target.checked)}
+                  className="accent-blue-600"
+                />
+                GPX log
+              </label>
               {showPreSpotUI && (
                 <>
                   <label className="flex items-center gap-1.5 text-xs text-slate-500">
@@ -687,6 +705,7 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
                 legs={legs}
                 positions={positions}
                 hoverPoint={hoverPt}
+                gpxLogs={showGpxLogs ? liveLogs : []}
                 preSpots={noKmz ? [] : preSpots.filter(
                   (s) => (s.added && showAddedSpots) || (!s.added && showPreSpots)
                 )}
@@ -894,18 +913,49 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
                         <table className="w-full text-left text-[11px]">
                           <thead>
                             <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                              <th className="px-2 py-1.5">Log</th>
-                              <th className="px-2 py-1.5">Photographer</th>
+                              {([
+                                ["log", "Log"],
+                                ["who", "Photographer"],
+                              ] as const).map(([k, label]) => (
+                                <th key={k} className="px-2 py-1.5">
+                                  <button onClick={() => toggleLogSort(k)} className="flex items-center gap-0.5 uppercase tracking-wide hover:text-slate-800">
+                                    {label}
+                                    <span className={logSort.key === k ? "text-blue-600" : "text-slate-300"}>
+                                      {logSort.key === k && logSort.dir === -1 ? "▼" : "▲"}
+                                    </span>
+                                  </button>
+                                </th>
+                              ))}
                               <th className="px-2 py-1.5">Coordinates</th>
                               {legs.length > 0 && <th className="px-2 py-1.5">On course</th>}
                               <th className="px-2 py-1.5">Accuracy</th>
-                              <th className="px-2 py-1.5">Sent</th>
+                              {([
+                                ["sent", "Sent"],
+                              ] as const).map(([k, label]) => (
+                                <th key={k} className="px-2 py-1.5">
+                                  <button onClick={() => toggleLogSort(k)} className="flex items-center gap-0.5 uppercase tracking-wide hover:text-slate-800">
+                                    {label}
+                                    <span className={logSort.key === k ? "text-blue-600" : "text-slate-300"}>
+                                      {logSort.key === k && logSort.dir === -1 ? "▼" : "▲"}
+                                    </span>
+                                  </button>
+                                </th>
+                              ))}
                               <th className="px-2 py-1.5" />
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {[...logs].reverse().map((l) => (
-                              <tr key={l.id} className="hover:bg-slate-50/60">
+                            {[...logs].sort((a, b) => {
+                              let cmp = 0;
+                              if (logSort.key === "log") cmp = a.label.split(" - ")[0].localeCompare(b.label.split(" - ")[0]) || a.seq - b.seq;
+                              else if (logSort.key === "who") cmp = (a.acronym + a.photographerName).localeCompare(b.acronym + b.photographerName);
+                              else cmp = new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime();
+                              return cmp * logSort.dir;
+                            }).map((l) => {
+                              const perLeg = legs.length > 0 ? kmByLeg(legs, l.lat, l.lng) : [];
+                              const offCourse = legs.length > 0 && perLeg.length === 0;
+                              return (
+                              <tr key={l.id} className={offCourse ? "bg-red-50/80 hover:bg-red-100/60" : "hover:bg-slate-50/60"}>
                                 <td className="whitespace-nowrap px-2 py-1.5 font-mono font-bold text-slate-800">
                                   {l.label.split(" - ")[0]}{l.seq > 1 ? ` (#${l.seq})` : ""}
                                 </td>
@@ -924,14 +974,14 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
                                 </td>
                                 {legs.length > 0 && (
                                   <td className="whitespace-nowrap px-2 py-1.5 text-slate-500">
-                                    {kmByLeg(legs, l.lat, l.lng).length
-                                      ? kmByLeg(legs, l.lat, l.lng).map(([n, ks]) => (
+                                    {perLeg.length
+                                      ? perLeg.map(([n, ks]) => (
                                           <div key={n} className="leading-4">
                                             <span className="font-semibold text-slate-600">{n}:</span>{" "}
                                             {ks.map((k) => `${k} km`).join(" / ")}
                                           </div>
                                         ))
-                                      : <span className="text-slate-300">off course</span>}
+                                      : <span className="font-bold text-red-600">off course</span>}
                                   </td>
                                 )}
                                 <td className={`whitespace-nowrap px-2 py-1.5 font-medium ${l.accuracy <= 10 ? "text-emerald-600" : "text-amber-600"}`}>
@@ -950,7 +1000,8 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
                                   </button>
                                 </td>
                               </tr>
-                            ))}
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
