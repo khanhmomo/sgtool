@@ -40,6 +40,7 @@ import { FileTypeBadge, Lightbox, PdfViewer } from "@/components/FileViewers";
 import type { EventDTO, FileDTO, TacticRow } from "@/types";
 import { HyroxPublicView } from "@/components/workspace/HyroxTactic";
 import CameraCheckForm from "@/components/CameraCheckForm";
+import SendGpx from "@/components/SendGpx";
 
 const CourseMap = dynamic(() => import("@/components/CourseMap"), { ssr: false });
 const WeatherForecast = dynamic(() => import("@/components/WeatherForecast"), { ssr: false });
@@ -191,6 +192,7 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
   const [reqForm, setReqForm] = useState({ name: "", acronym: "", body: "" });
   const [reqState, setReqState] = useState<"idle" | "sending" | "sent" | "error">("idle");
   const [clockOpen, setClockOpen] = useState(false);
+  const [gpxOpen, setGpxOpen] = useState(false);
   const [ccStep, setCcStep] = useState<"gate" | "form" | "done">("gate");
   // Mobile-only sub-step inside "form": the big rotated clock ticket comes
   // first, then the upload form — desktop always shows both side by side
@@ -351,6 +353,15 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
             >
               <Timer size={14} /> Camera check
             </button>
+            {!/hyrox|indoor/i.test(event.type) && (
+              <button
+                onClick={() => setGpxOpen(true)}
+                title="Send your live GPS location for an assigned spot"
+                className="inline-flex items-center gap-1.5 rounded-md bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 lg:px-4 lg:py-2.5 lg:text-sm"
+              >
+                <MapPin size={14} /> Send GPX
+              </button>
+            )}
             <a
               href={`/e/${event.shareSlug}/tactic.pdf`}
               title="Download the published tactic as a PDF — keep it offline on your phone"
@@ -1147,6 +1158,8 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
           </div>
         </div>
       )}
+
+      {gpxOpen && <SendGpx slug={event.shareSlug || ""} onClose={() => setGpxOpen(false)} />}
 
       {imgIndex !== null && images[imgIndex] && (
         <Lightbox files={images} index={imgIndex} onClose={() => setImgIndex(null)} onNavigate={setImgIndex} />

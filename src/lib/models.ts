@@ -49,6 +49,8 @@ const EventSchema = new Schema(
     contacts: { type: [Schema.Types.Mixed], default: [] },
     photographers: { type: [Schema.Types.Mixed], default: [] },
     positions: { type: [Schema.Types.Mixed], default: [] },
+    // One-shot location fixes sent by photographers from the public page
+    locationLogs: { type: [Schema.Types.Mixed], default: [] },
     preSpots: { type: [Schema.Types.Mixed], default: [] },
     tactic: { type: [Schema.Types.Mixed], default: [] },
     tacticPublished: { type: Boolean, default: false },

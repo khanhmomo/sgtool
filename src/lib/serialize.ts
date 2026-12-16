@@ -56,6 +56,7 @@ export function serializeEvent(doc: any): EventDTO {
     contacts: e.contacts || [],
     photographers: e.photographers || [],
     positions: e.positions || [],
+    locationLogs: e.locationLogs || [],
     preSpots: e.preSpots || [],
     tactic: e.tactic || [],
     tacticPublished: !!e.tacticPublished,

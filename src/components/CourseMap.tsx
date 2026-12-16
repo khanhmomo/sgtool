@@ -253,7 +253,7 @@ export default function CourseMap({
   }, [hoverPoint]);
 
   return (
-    <div className="relative">
+    <div className="relative z-0">
       <div
         ref={elRef}
         style={{ height }}

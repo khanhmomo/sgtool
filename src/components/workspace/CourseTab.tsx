@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { unzipSync, strFromU8 } from "fflate";
 import dynamic from "next/dynamic";
 import {
@@ -61,6 +61,37 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
   const [positions, setPositions] = useLiveState<Position[]>(event.positions);
   const [preSpots, setPreSpots] = useLiveState<PreSpot[]>(event.preSpots || []);
   const [chartOpen, setChartOpen] = useState(false);
+  // Log ids deleted in this session — hidden instantly, the next poll
+  // confirms server-side a moment later
+  const [deletedLogs, setDeletedLogs] = useState<Set<string>>(new Set());
+
+  // Live GPX logs — photographer sends are external writes that don't flow
+  // through the workspace PATCH machinery, so they get their own lightweight
+  // poll (small payload, every 4s) instead of relying on full-event sync.
+  const [liveLogs, setLiveLogs] = useState(event.locationLogs || []);
+  useEffect(() => {
+    const timer = setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const res = await fetch(`/api/events/${event.id}/spot-log`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.logs)) setLiveLogs(data.logs);
+      } catch {
+        // network blip — next tick retries
+      }
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [event.id]);
+
+  async function deleteLog(logId: string) {
+    setDeletedLogs((prev) => new Set(prev).add(logId));
+    await fetch(`/api/events/${event.id}/spot-log`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ logId }),
+    }).catch(() => {});
+  }
   const [course, setCourse] = useLiveState(event.course);
   const [editing, setEditing] = useState<EditingPosition | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -839,6 +870,72 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
                     <Trash2 size={14} />
                   </button>
                 </div>
+                {/* Photographer location logs — one-shot GPS fixes sent from
+                    the public page, matched to this spot by its tactic name */}
+                {(() => {
+                  const key = p.photographer || p.id;
+                  const logs = liveLogs.filter((l) => l.spot.trim() === key.trim() && !deletedLogs.has(l.id));
+                  if (!logs.length) return null;
+                  return (
+                    <div className="basis-full">
+                      <div className="mb-1 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        <MapPin size={10} className="text-blue-500" />
+                        Photographer GPX log
+                      </div>
+                      <div className="overflow-x-auto rounded-md border border-slate-200">
+                        <table className="w-full text-left text-[11px]">
+                          <thead>
+                            <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                              <th className="px-2 py-1.5">Log</th>
+                              <th className="px-2 py-1.5">Photographer</th>
+                              <th className="px-2 py-1.5">Coordinates</th>
+                              <th className="px-2 py-1.5">Accuracy</th>
+                              <th className="px-2 py-1.5">Sent</th>
+                              <th className="px-2 py-1.5" />
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {[...logs].reverse().map((l) => (
+                              <tr key={l.id} className="hover:bg-slate-50/60">
+                                <td className="whitespace-nowrap px-2 py-1.5 font-mono font-bold text-slate-800">
+                                  {l.label.split(" - ")[0]}{l.seq > 1 ? ` (#${l.seq})` : ""}
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-1.5 font-semibold text-slate-600">
+                                  {l.acronym}{l.photographerName && l.photographerName !== l.acronym ? ` · ${l.photographerName}` : ""}
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-1.5">
+                                  <a
+                                    href={spotMapUrl(l.lat, l.lng)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="font-mono text-blue-600 underline decoration-blue-300 underline-offset-2 hover:text-blue-500"
+                                  >
+                                    {l.lat.toFixed(5)}, {l.lng.toFixed(5)}
+                                  </a>
+                                </td>
+                                <td className={`whitespace-nowrap px-2 py-1.5 font-medium ${l.accuracy <= 10 ? "text-emerald-600" : "text-amber-600"}`}>
+                                  ±{l.accuracy}m
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-1.5 text-slate-500">
+                                  {new Date(l.sentAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true })}
+                                </td>
+                                <td className="px-2 py-1.5 text-right">
+                                  <button
+                                    title="Delete this log"
+                                    onClick={() => void deleteLog(l.id)}
+                                    className="rounded p-0.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}

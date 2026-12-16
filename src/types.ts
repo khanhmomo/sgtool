@@ -297,6 +297,21 @@ export interface EventDTO {
   contacts: Contact[];
   photographers: Photographer[];
   positions: Position[];
+  /** One-shot location fixes photographers send from the public page */
+  locationLogs?: {
+    id: string;
+    spot: string;
+    acronym: string;
+    photographerName: string;
+    type: "camera" | "ls";
+    lsIndex: number | null;
+    seq: number;
+    label: string;
+    lat: number;
+    lng: number;
+    accuracy: number;
+    sentAt: string;
+  }[];
   preSpots: PreSpot[];
   tactic: TacticRow[];
   /** Only shown publicly when true — TLs draft before publishing */
