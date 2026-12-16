@@ -36,7 +36,11 @@ export function fmtKm(km: number | null | undefined): string {
 }
 
 export function fmtDistances(ds: number[]): string {
-  return ds.length ? ds.map((d) => `${d.toFixed(1)} km`).join(" / ") : "—";
+  // A spot can sit at the same km point on several course legs — collapse
+  // duplicate rounded values so copy/export output reads "0.1 km", never
+  // "0.1 km / 0.1 km".
+  const uniq = [...new Set(ds.map((d) => +d.toFixed(1)))].sort((a, b) => a - b);
+  return uniq.length ? uniq.map((d) => `${d.toFixed(1)} km`).join(" / ") : "—";
 }
 
 // ── Fixed-date rule ─────────────────────────────────────────────────────────

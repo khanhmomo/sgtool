@@ -475,7 +475,7 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
       ["id", "photographer", "sport", "section", "distances_km", "lat", "lng", "map_link", "notes", "status"],
       ...positions.map((p) => [
         p.id, p.photographer, p.sport, p.section,
-        p.distances.join(" / "), p.lat ?? "", p.lng ?? "", p.mapLink, p.notes, p.status,
+        [...new Set(p.distances.map((d) => +d.toFixed(1)))].sort((a, b) => a - b).join(" / "), p.lat ?? "", p.lng ?? "", p.mapLink, p.notes, p.status,
       ]),
     ];
     const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
