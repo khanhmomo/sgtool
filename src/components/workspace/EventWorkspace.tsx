@@ -11,7 +11,6 @@ import {
   CheckSquare,
   Settings,
   Megaphone,
-  Inbox,
   Camera,
   Copy,
   Check,
@@ -30,7 +29,6 @@ import CourseTab from "./CourseTab";
 import FilesTab from "./FilesTab";
 import ChecklistTab from "./ChecklistTab";
 import CameraCheckTab from "./CameraCheckTab";
-import RequestsTab from "./RequestsTab";
 import SettingsTab from "./SettingsTab";
 import HyroxAnalysisTab from "./HyroxAnalysisTab";
 
@@ -43,7 +41,6 @@ const TABS = [
   { id: "files", label: "Files", icon: FolderOpen },
   { id: "checklist", label: "Checklist", icon: CheckSquare },
   { id: "camera", label: "Camera check", icon: Camera },
-  { id: "requests", label: "Requests", icon: Inbox },
   { id: "analysis", label: "Analysis", icon: BarChart3 },
   { id: "settings", label: "Settings", icon: Settings },
 ] as const;
@@ -281,7 +278,6 @@ export default function EventWorkspace({
       {activeTab === "files" && <FilesTab {...props} files={files} setFiles={setFiles} />}
       {activeTab === "checklist" && <ChecklistTab {...props} />}
       {activeTab === "camera" && <CameraCheckTab {...props} />}
-      {activeTab === "requests" && <RequestsTab {...props} />}
       {activeTab === "analysis" && isHyrox && <HyroxAnalysisTab {...props} />}
       {activeTab === "settings" && (
         <SettingsTab {...props} onDeleted={() => router.push("/dashboard")} />

@@ -70,7 +70,6 @@ export function serializeEvent(doc: any): EventDTO {
     course: e.course || null,
     documents: e.documents || [],
     checklist: e.checklist || [],
-    requests: e.requests || [],
     cameraCheck: e.cameraCheck || {},
     notes: e.notes || "",
     createdAt: e.createdAt || "",

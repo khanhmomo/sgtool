@@ -11,7 +11,7 @@ const PATCHABLE = new Set([
   "status", "venue", "hotels", "transport", "schedule", "contacts", "photographers",
   "positions", "preSpots", "tactic", "tacticPublished", "tacticDays", "tacticManaged", "course", "documents", "checklist", "notes",
   "teamLeaders",
-  "hyrox", "briefing", "requests",
+  "hyrox", "briefing",
 ]);
 
 type Ctx = { params: Promise<{ id: string }> };

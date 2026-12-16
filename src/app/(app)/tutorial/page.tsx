@@ -8,7 +8,6 @@ import {
   FileText,
   FolderOpen,
   ImageIcon,
-  Inbox,
   Library,
   Megaphone,
   Route,
@@ -115,7 +114,6 @@ const NAV = [
   { id: "course", label: "Course & Positions" },
   { id: "files", label: "Files" },
   { id: "checklist", label: "Checklist" },
-  { id: "requests", label: "Requests" },
   { id: "settings", label: "Settings" },
   { id: "share", label: "Sharing" },
   { id: "bookshelf", label: "Bookshelf" },
@@ -217,7 +215,6 @@ export default function TutorialPage() {
               <li><b>Course &amp; Positions</b> — GPX map legs, photographer spots, pre-spots.</li>
               <li><b>Files</b> — uploads with photographer-visibility toggles.</li>
               <li><b>Checklist</b> — grouped to-do lists with progress.</li>
-              <li><b>Requests</b> — live inbox for photographer messages.</li>
               <li><b>Settings</b> — event details, co-leaders, share link, danger zone.</li>
             </Ul>
             <p className="text-xs text-slate-500">
@@ -579,17 +576,6 @@ export default function TutorialPage() {
                 <b>Import from Bookshelf</b> pulls in checklist templates saved once
                 and reused every event.
               </li>
-            </Ul>
-          </Section>
-
-          <Section id="requests" icon={<Inbox size={15} className="text-blue-600" />} title="Requests">
-            <p>
-              Photographers can message you from the shared event page — new requests
-              appear here in near real-time.
-            </p>
-            <Ul>
-              <li>Click a request to open it (marks it Read).</li>
-              <li>Accept or decline, and leave a reply note for the photographer.</li>
             </Ul>
           </Section>
 
