@@ -1,0 +1,118 @@
+{
+  "bookshelf": {
+    "w": 2560,
+    "h": 783
+  },
+  "briefing": {
+    "w": 2560,
+    "h": 1744
+  },
+  "camera-check-photographer": {
+    "w": 2560,
+    "h": 1800
+  },
+  "camera-check-tab": {
+    "w": 2560,
+    "h": 1009
+  },
+  "checklist": {
+    "w": 2560,
+    "h": 1333
+  },
+  "course": {
+    "w": 2560,
+    "h": 1994
+  },
+  "dashboard": {
+    "w": 2560,
+    "h": 1660
+  },
+  "event-new": {
+    "w": 2560,
+    "h": 1407
+  },
+  "events-list": {
+    "w": 2560,
+    "h": 825
+  },
+  "files": {
+    "w": 2560,
+    "h": 1057
+  },
+  "hyrox-analysis": {
+    "w": 2560,
+    "h": 2080
+  },
+  "hyrox-break-edit": {
+    "w": 1536,
+    "h": 704
+  },
+  "hyrox-breaks": {
+    "w": 1952,
+    "h": 192
+  },
+  "hyrox-lower": {
+    "w": 2560,
+    "h": 1800
+  },
+  "hyrox-shift1": {
+    "w": 1952,
+    "h": 1530
+  },
+  "hyrox-switch": {
+    "w": 1952,
+    "h": 500
+  },
+  "hyrox-tactic": {
+    "w": 2560,
+    "h": 4548
+  },
+  "info-venue": {
+    "w": 2560,
+    "h": 2950
+  },
+  "photographer-view-tactic": {
+    "w": 2560,
+    "h": 1800
+  },
+  "photographer-view-top": {
+    "w": 2560,
+    "h": 1800
+  },
+  "search": {
+    "w": 1440,
+    "h": 340
+  },
+  "sendgpx-gate": {
+    "w": 825,
+    "h": 513
+  },
+  "sendgpx-type": {
+    "w": 825,
+    "h": 645
+  },
+  "settings": {
+    "w": 2560,
+    "h": 2376
+  },
+  "tactic-outdoor-day2": {
+    "w": 2560,
+    "h": 1962
+  },
+  "tactic-outdoor-table": {
+    "w": 2236,
+    "h": 754
+  },
+  "tactic-outdoor": {
+    "w": 2560,
+    "h": 2174
+  },
+  "team": {
+    "w": 2560,
+    "h": 1301
+  },
+  "workspace-tabbar": {
+    "w": 3104,
+    "h": 98
+  }
+}
