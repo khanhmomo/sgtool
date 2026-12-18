@@ -7,11 +7,9 @@ import { withTelemetry } from "@/lib/api-telemetry";
 
 type Ctx = { params: Promise<{ id: string }> };
 
-// POST /api/events/[id]/camera-check/delete
-// Body: { submissionId }
-// DEV TOOL — deletes a camera-check submission AND its stored photos so test
-// check-ins can be cleaned up while the feature is in development.
-// TODO: remove once camera check ships.
+// POST /api/events/[id]/camera-check/delete — body: { submissionId }
+// Removes a submission and its stored photos. Used for test or mistaken
+// check-ins; a denied photographer can always resubmit without deletion.
 async function POST_handler(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   const user = await requireUser();

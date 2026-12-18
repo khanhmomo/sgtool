@@ -127,9 +127,8 @@ export default function CameraCheckTab({ event }: TabProps) {
     }
   }
 
-  // DEV TOOL — remove once camera check ships
   async function deleteSub(sub: Submission) {
-    if (!window.confirm(`Delete ${sub.acronym}'s camera check and its photos? (dev tool)`)) return;
+    if (!window.confirm(`Delete ${sub.acronym}'s camera check and its photos?`)) return;
     setBusy(sub._id);
     setNotice("");
     try {
@@ -271,7 +270,7 @@ export default function CameraCheckTab({ event }: TabProps) {
                     type="button"
                     disabled={busy === sub._id}
                     onClick={() => void deleteSub(sub)}
-                    title="Delete camera check + photos (dev tool)"
+                    title="Delete camera check + photos"
                     className="shrink-0 rounded p-1 text-slate-300 hover:bg-red-50 hover:text-red-500 disabled:opacity-50"
                     aria-label="Delete camera check"
                   >

@@ -79,7 +79,7 @@ measurements normalize.
 2. The health probes ride the existing per-minute lifecycle cron. If cron is
    daily (Vercel Hobby), probe granularity degrades proportionally — the UI
    shows `stale` honestly rather than interpolating. Per-minute external
-   scheduler recommended (see LIFECYCLE.md).
+   scheduler recommended (see `docs/lifecycle.md`).
 3. **Known blind spot**: a complete hosting outage is invisible to in-app
    probes. For independent uptime detection, point an external monitor
    (cron-job.org, UptimeRobot free tier) at `/api/health/db` — its results

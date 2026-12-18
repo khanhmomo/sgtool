@@ -243,23 +243,13 @@ export async function getAdminDashboardData(filters: DashFilters): Promise<Dashb
   if (filters.status) eventFilter.status = filters.status;
   if (filters.tl) eventFilter.ownerAcronym = filters.tl;
 
-  // Deep projection — the aggregation only ever reads a handful of subfields
-  // out of the heavy embedded arrays (hyrox shift rows, tactic day rows,
-  // course GPS traces). Projecting them server-side cuts the DB→server
-  // transfer from ~1.8MB to a fraction, which on a high-latency database
-  // link is THE dominant cache-miss cost. Behavior is preserved exactly:
-  //   - course.legs is used only as an existence boolean → $slice:1 keeps it
-  //   - positions reads lat/lng and length only
-  //   - photographers counts non-acronymAuto entries — missing field counts
-  //     as non-auto either way
-  // Server-side reshape — the aggregation only ever reads a handful of
-  // subfields out of the heavy embedded arrays, and course GPS traces
-  // (~1.5MB of the ~1.9MB total) are used purely as an existence boolean.
-  // Computing that boolean INSIDE the database means the traces never cross
-  // the network at all. On a high-latency DB link this is THE dominant
-  // cache-miss cost. Behavior is preserved exactly:
+  // Server-side reshape — the aggregation only reads a handful of subfields
+  // out of the heavy embedded arrays, and course GPS traces (~1.5MB of the
+  // ~1.9MB total) reduce to an existence boolean computed inside the database,
+  // so the traces never cross the network. On a high-latency DB link this is
+  // the dominant cache-miss cost. Behavior is preserved exactly:
   //   - positions reads lat/lng + length only
-  //   - photographers counts non-acronymAuto entries — missing field counts
+  //   - photographers counts non-acronymAuto entries — a missing field counts
   //     as non-auto either way
   //   - readiness/staffing read only the projected hyrox/tacticDays subfields
   const eventDocs = () =>

@@ -91,7 +91,7 @@ export default function TutorialGuide() {
       <DocsNav groups={NAV_GROUPS} searchIndex={SEARCH_INDEX} />
 
       <div className="min-w-0 max-w-5xl flex-1 space-y-10 pb-10">
-        {/* ═══ GETTING STARTED ═══ */}
+        {/* GETTING STARTED */}
         <Section id="start" title="Account & autosave" intro="SGTool is where you prepare events and share them with your photographers. Two things to know before anything else.">
           <div className="space-y-3 text-sm leading-relaxed text-slate-600">
             <p>
@@ -139,7 +139,7 @@ export default function TutorialGuide() {
           </div>
         </Section>
 
-        {/* ═══ CREATING EVENTS ═══ */}
+        {/* CREATING EVENTS */}
         <Section id="create" title="Create an event" intro="Events → New event. Only the name is required — but type, dates, and location decide how the whole workspace behaves.">
           <DocImage
             shot="event-new"
@@ -244,7 +244,7 @@ export default function TutorialGuide() {
           </ul>
         </Section>
 
-        {/* ═══ PREPARING ═══ */}
+        {/* PREPARING */}
         <Section id="briefing" title="Briefing" intro="The first thing photographers read on the shared page — one Markdown text with a live preview.">
           <DocImage
             shot="briefing"
@@ -335,7 +335,7 @@ export default function TutorialGuide() {
           </Tip>
         </Section>
 
-        {/* ═══ TACTICS ═══ */}
+        {/* TACTICS */}
         <Section id="tactic-outdoor" title="Outdoor tactic" intro="The shooting plan for outdoor events: a table of spots — where each photographer stands, when they arrive, which lens they carry.">
           <DocImage
             shot="tactic-outdoor"
@@ -466,7 +466,7 @@ export default function TutorialGuide() {
           </Note>
         </Section>
 
-        {/* ═══ COURSE & FILES ═══ */}
+        {/* COURSE & FILES */}
         <Section id="course" title="Course & Positions" intro="Outdoor events only: the official course, your photographer positions, and the live field GPS log — on one map.">
           <DocImage
             shot="course"
@@ -514,7 +514,7 @@ export default function TutorialGuide() {
           </Warning>
         </Section>
 
-        {/* ═══ SHARING & RACE DAY ═══ */}
+        {/* SHARING & RACE DAY */}
         <Section id="sharing" title="Sharing & publishing" intro="One link for the whole team — and per-tab publish control over what it shows.">
           <p className="text-sm leading-relaxed text-slate-600">
             Flip the switches: the photographer page on the right updates exactly the way the real shared

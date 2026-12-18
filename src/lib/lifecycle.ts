@@ -42,7 +42,7 @@ export interface LifecycleEventShape {
   hyrox?: { date?: string; note?: string; callTime?: string; published?: boolean; tactic?: { shifts?: { photographers?: string[]; ls?: string[] }[][] } }[] | null;
 }
 
-/* ══════════════════════ timezone resolution ══════════════════════ */
+// ── timezone resolution ──
 
 export interface TzResolution {
   tz: string;          // "" when indeterminable
@@ -93,7 +93,7 @@ export function resolveEventTimezone(e: LifecycleEventShape): TzResolution {
   return { tz: "", reliable: false, source: "none" };
 }
 
-/* ══════════════════════ civil-timezone boundary math ══════════════════════ */
+// ── civil-timezone boundary math ──
 
 // Canonical implementations live in ./tz — re-exported here so existing
 // lifecycle consumers (and the test suite) keep one import surface.
@@ -152,7 +152,7 @@ export function scheduleWindow(e: LifecycleEventShape): ScheduleWindow {
   };
 }
 
-/* ══════════════════════ readiness — the single source ══════════════════════ */
+// ── readiness — the single source ──
 
 export type ReqKey = "team_leader" | "roster" | "positions" | "tactic_published" | "course" | "gpx_positions" | "location";
 export interface Requirement {
@@ -297,7 +297,7 @@ export function readinessBand(summary: ReadinessSummary, hasDate: boolean): Read
   return "ready";
 }
 
-/* ══════════════════════ lifecycle evaluation ══════════════════════ */
+// ── lifecycle evaluation ──
 
 export type SchedulePhase = "before" | "during" | "after" | "uncertain" | "invalid";
 

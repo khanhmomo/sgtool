@@ -32,7 +32,7 @@ export const REQUEST_SAMPLE_RATE = Math.min(1, Math.max(0, Number(process.env.TE
 // RUM is higher volume per pageview — default sample 50%.
 export const RUM_SAMPLE_RATE = Math.min(1, Math.max(0, Number(process.env.TELEMETRY_RUM_SAMPLE_RATE ?? "0.5") || 0.5));
 
-// Retention (days) — configurable starting points per spec.
+// Retention (days) — starting points, tunable via env.
 export const RETENTION = {
   requestsDays: Number(process.env.TELEMETRY_REQUESTS_RETENTION_DAYS ?? "7") || 7,
   errorsDays: Number(process.env.TELEMETRY_ERRORS_RETENTION_DAYS ?? "30") || 30,
