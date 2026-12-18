@@ -16,7 +16,11 @@ async function POST_handler(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
 
   await connectDB();
-  const event = await Event.findOne({ _id: id, ownerId: user.id });
+  const filter: Record<string, unknown> = { _id: id };
+  if ((user as { role?: string }).role !== "admin") {
+    filter.$or = [{ ownerId: user.id }, { teamLeaders: user.id }];
+  }
+  const event = await Event.findOne(filter);
   if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
 
   const form = await req.formData().catch(() => null);
@@ -46,19 +50,41 @@ async function POST_handler(req: Request, ctx: Ctx) {
     );
   }
 
-  if (merge && event.course?.legs?.length) {
-    // Append legs from the new file to the existing course
-    const existing = event.course;
+  const now = new Date().toISOString();
+  if (merge) {
+    // Fully atomic merge, safe even for the first concurrent uploads:
+    //  1) conditionally initialize an empty course only if none exists —
+    //     the `course: null` filter matches exactly one racer, so no
+    //     already-written course is ever clobbered
+    //  2) unconditional atomic $push of this file's legs
+    // A document-level read-modify-write here silently lost legs under
+    // concurrent uploads (verified in concurrency testing).
+    if (!event.course?.legs?.length) {
+      await Event.updateOne(
+        { _id: id, $or: [{ course: null }, { course: { $exists: false } }, { "course.legs": { $size: 0 } }] },
+        { $set: { course: { legs: [], fileName: file.name, updatedAt: now } } }
+      );
+    }
+    const baseName = event.course?.fileName || file.name;
+    await Event.updateOne(
+      { _id: id },
+      {
+        $push: { "course.legs": { $each: course.legs } },
+        $set: {
+          "course.fileName": baseName.includes(file.name) ? baseName : `${baseName} + ${file.name}`,
+          "course.updatedAt": now,
+        },
+      }
+    );
     event.course = {
-      legs: [...existing.legs, ...course.legs],
-      fileName: `${existing.fileName} + ${file.name}`,
-      updatedAt: new Date().toISOString(),
+      legs: [...(event.course?.legs || []), ...course.legs],
+      fileName: baseName.includes(file.name) ? baseName : `${baseName} + ${file.name}`,
+      updatedAt: now,
     };
   } else {
+    await Event.updateOne({ _id: id }, { $set: { course } });
     event.course = course;
   }
-  event.markModified("course");
-  await event.save();
 
   // Also keep the raw file in storage so teammates can download it
   let fileDoc = null;

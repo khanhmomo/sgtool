@@ -1,5 +1,7 @@
 import { ClipboardCheck, CheckCircle2, AlertTriangle, Camera } from "lucide-react";
+import { notFound } from "next/navigation";
 import { connectDB } from "@/lib/db";
+import { cameraCheckTestEnabled } from "@/lib/dev-tools";
 import { CameraCheckSubmission } from "@/lib/models";
 import { Card, Empty } from "@/components/ui";
 import type { CameraCheckAnalysis, CheckStatus } from "@/lib/camera-check-ai";
@@ -40,6 +42,7 @@ const STATUS_DOT: Record<CheckStatus, string> = {
 };
 
 export default async function TlCameraCheckTestPage() {
+  if (!cameraCheckTestEnabled()) notFound();
   await connectDB();
   const subs = (
     await CameraCheckSubmission.find({ source: "test" }).sort({ createdAt: -1 }).limit(50).lean()

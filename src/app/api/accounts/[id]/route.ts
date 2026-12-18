@@ -7,6 +7,7 @@ import { requireAdmin } from "@/auth";
 import { serializeUser } from "@/lib/serialize";
 import { purgeOrphanFiles } from "@/lib/files";
 import { withTelemetry } from "@/lib/api-telemetry";
+import { invalidateAuthCache } from "@/lib/auth-cache";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -80,6 +81,11 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
   }
 
   const doc = await User.findByIdAndUpdate(id, { $set }, { new: true });
+  // revoke immediately on this instance — other instances follow within the
+  // cache TTL; without this the deactivation would lag up to 60s here too
+  if (parsed.data.active !== undefined || parsed.data.role || parsed.data.resetPassword) {
+    invalidateAuthCache(String(id));
+  }
   return NextResponse.json({ user: serializeUser(doc) });
 }
 
@@ -96,6 +102,7 @@ async function DELETE_handler(_req: Request, ctx: Ctx) {
   await connectDB();
   const res = await User.deleteOne({ _id: id });
   if (!res.deletedCount) return NextResponse.json({ error: "User not found" }, { status: 404 });
+  invalidateAuthCache(String(id));
   // Remove their unattached/orphaned files from storage (files on live events stay)
   await purgeOrphanFiles(id);
   return NextResponse.json({ ok: true });

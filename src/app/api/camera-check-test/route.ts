@@ -6,14 +6,24 @@ import { analyzeCameraCheck, type CameraCheckAnalysis } from "@/lib/camera-check
 import { specForBrandModel } from "@/lib/camera-specs";
 import { storeFile } from "@/lib/storage";
 import { withTelemetry } from "@/lib/api-telemetry";
+import { cameraCheckTestEnabled } from "@/lib/dev-tools";
 
 // POST /api/camera-check-test — one photographer check-in, multipart:
 //   acronym, cameraCount, eventLocation?
 //   per camera i: brand_i, model_i, purpose_i, photos_i (1-3 images)
 // Validates every camera, persists photos + analyses as one submission.
 async function POST_handler(req: Request) {
+  if (!cameraCheckTestEnabled()) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  // even when enabled, test submissions burn real AI quota — damp abuse
+  const { rateLimit, clientIp } = await import("@/lib/rate-limit");
+  if (!rateLimit(`cct:${user.id}:${clientIp(req)}`, 20, 60 * 60 * 1000)) {
+    return NextResponse.json({ error: "Too many test submissions — try again later" }, { status: 429 });
+  }
 
   if (!process.env.GEMINI_API_KEY) {
     return NextResponse.json({ error: "GEMINI_API_KEY is not configured on the server" }, { status: 500 });

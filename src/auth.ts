@@ -5,6 +5,7 @@ import { authConfig } from "@/auth.config";
 import { connectDB } from "@/lib/db";
 import { User } from "@/lib/models";
 import { traceStage } from "@/lib/request-context";
+import { resolveAuthRecord } from "@/lib/auth-cache";
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   ...authConfig,
@@ -40,18 +41,38 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   ],
 });
 
-/** Require an authenticated user inside route handlers / server pages. */
+/** Require an authenticated user inside route handlers / server pages.
+ *
+ *  The JWT proves identity; the DATABASE decides validity. Role, acronym and
+ *  active-state are read from the cached authoritative record (see
+ *  lib/auth-cache) — never trusted from the token — so deactivating an
+ *  account or changing a role revokes access within one cache TTL even for
+ *  previously issued sessions. Cost: ≤1 user query per user per minute per
+ *  serverless instance. */
 export async function requireUser() {
   const session = await traceStage("auth", "session lookup", () => auth());
   if (!session?.user?.id) return null;
-  const u = session.user as { acronym?: string; role?: string; mustChangePassword?: boolean };
+  const rec = await traceStage("auth", "account validity", () =>
+    resolveAuthRecord(session.user!.id!, async (id) => {
+      await connectDB();
+      const u = await User.findById(id).select("role active acronym mustChangePassword").lean();
+      if (!u) return null;
+      return {
+        active: u.active !== false,
+        role: u.role === "admin" ? "admin" : "team_leader",
+        acronym: u.acronym || "",
+        mustChangePassword: !!u.mustChangePassword,
+      };
+    })
+  );
+  if (!rec.active) return null;
   return {
     id: session.user.id,
     name: session.user.name || "",
     email: session.user.email || "",
-    acronym: u.acronym || "",
-    role: u.role === "admin" ? "admin" : "team_leader",
-    mustChangePassword: !!u.mustChangePassword,
+    acronym: rec.acronym,
+    role: rec.role === "admin" ? "admin" : "team_leader",
+    mustChangePassword: rec.mustChangePassword,
   };
 }
 
