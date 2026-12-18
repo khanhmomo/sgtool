@@ -22,6 +22,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import {
+  AnchoredPopover,
   Badge,
   Button,
   Card,
@@ -54,6 +55,42 @@ const SPOT_COLORS = [
   "#3b82f6", // blue
   "#a855f7", // violet
 ];
+
+/** Course leg path color picker — portal-anchored so it is never clipped by
+    surrounding containers. */
+function LegColorPicker({ color, onPick }: { color: string; onPick: (c: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        title="Path color"
+        onClick={() => setOpen((o) => !o)}
+        className="h-6 w-8 shrink-0 rounded border border-slate-300"
+        style={{ background: color }}
+      />
+      <AnchoredPopover open={open} anchor={btnRef} onClose={() => setOpen(false)} className="p-1.5">
+        <div className="flex gap-1">
+          {SPOT_COLORS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              title={c}
+              onClick={() => {
+                onPick(c);
+                setOpen(false);
+              }}
+              className="h-5 w-5 rounded border border-slate-200 hover:scale-110"
+              style={{ background: c }}
+            />
+          ))}
+        </div>
+      </AnchoredPopover>
+    </>
+  );
+}
 
 type EditingPosition = Position & { __isNew?: boolean; latText?: string; lngText?: string };
 
@@ -130,7 +167,6 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
   const [addMode, setAddMode] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [resolveError, setResolveError] = useState("");
-  const [openColorLeg, setOpenColorLeg] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
   const [gpxError, setGpxError] = useState("");
   const [copiedAll, setCopiedAll] = useState(false);
@@ -653,31 +689,10 @@ export default function CourseTab({ event, patch, saving }: TabProps) {
               <div className="mb-3 space-y-1.5">
                 {legs.map((l, i) => (
                   <div key={i} className="flex items-center gap-2">
-                    <div className="relative">
-                      <button
-                        type="button"
-                        title="Path color"
-                        onClick={() => setOpenColorLeg(openColorLeg === i ? null : i)}
-                        className="h-6 w-8 shrink-0 rounded border border-slate-300"
-                        style={{ background: l.color || SPORT_META[l.sport]?.line || SPORT_META.other.line }}
-                      />
-                      {openColorLeg === i && (
-                        <div className="absolute left-0 top-7 z-30 flex gap-1 rounded-md border border-slate-200 bg-white p-1.5 shadow-lg">
-                          {SPOT_COLORS.map((c) => (
-                            <button
-                              key={c}
-                              type="button"
-                              onClick={() => {
-                                updateLeg(i, { color: c });
-                                setOpenColorLeg(null);
-                              }}
-                              className="h-5 w-5 rounded border border-slate-200 hover:scale-110"
-                              style={{ background: c }}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                    <LegColorPicker
+                      color={l.color || SPORT_META[l.sport]?.line || SPORT_META.other.line}
+                      onPick={(c) => updateLeg(i, { color: c })}
+                    />
                     <Input
                       value={l.name}
                       onChange={(e) => {

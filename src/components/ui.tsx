@@ -1,6 +1,7 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 import { Loader2 } from "lucide-react";
 
@@ -215,5 +216,103 @@ export function SectionTitle({
       </h2>
       {action}
     </div>
+  );
+}
+
+// ── Anchored popover (portal-based) ────────────────────────────────────────
+// Renders through a React portal so it is never clipped by ancestor
+// overflow/stacking contexts. Anchored to a trigger element, flips upward
+// when there is not enough space below, clamps horizontally into the
+// viewport, tracks scrolling/resizing, closes on outside click / Escape.
+export function AnchoredPopover({
+  open,
+  anchor,
+  onClose,
+  children,
+  className,
+  gap = 4,
+}: {
+  open: boolean;
+  anchor: React.RefObject<HTMLElement | null>;
+  onClose: () => void;
+  children: React.ReactNode;
+  className?: string;
+  gap?: number;
+}) {
+  const popRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset measured position when closing
+      setPos(null);
+      return;
+    }
+    const reposition = () => {
+      const a = anchor.current;
+      const pop = popRef.current;
+      if (!a || !pop) return;
+      const rect = a.getBoundingClientRect();
+      const pw = pop.offsetWidth;
+      const ph = pop.offsetHeight;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const spaceBelow = vh - rect.bottom - gap;
+      const spaceAbove = rect.top - gap;
+      // Flip upward when there is not enough room below and more room above.
+      const top =
+        spaceBelow >= ph || spaceBelow >= spaceAbove
+          ? rect.bottom + gap
+          : Math.max(8, rect.top - ph - gap);
+      const left = Math.min(Math.max(8, rect.left), Math.max(8, vw - pw - 8));
+      setPos({ top, left });
+    };
+    reposition();
+    window.addEventListener("scroll", reposition, true);
+    window.addEventListener("resize", reposition);
+    return () => {
+      window.removeEventListener("scroll", reposition, true);
+      window.removeEventListener("resize", reposition);
+    };
+  }, [open, anchor, gap]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (popRef.current?.contains(t)) return;
+      if (anchor.current?.contains(t)) return;
+      onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [open, onClose, anchor]);
+
+  if (!open) return null;
+
+  return createPortal(
+    <div
+      ref={popRef}
+      role="dialog"
+      className={cn("fixed z-[70] rounded-md border border-slate-200 bg-white shadow-lg", className)}
+      style={{
+        top: pos?.top ?? -9999,
+        left: pos?.left ?? -9999,
+        visibility: pos ? "visible" : "hidden",
+      }}
+    >
+      {children}
+    </div>,
+    document.body
   );
 }

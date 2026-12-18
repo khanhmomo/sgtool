@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ClipboardList,
   Plus,
@@ -15,7 +15,7 @@ import {
   X,
   Download,
 } from "lucide-react";
-import { Button, Card, CardHeader, Empty, Input, Select, Textarea, Notice } from "@/components/ui";
+import { AnchoredPopover, Button, Card, CardHeader, Empty, Input, Select, Textarea, Notice } from "@/components/ui";
 import { uid, spotMapUrl, fmtDate, dateRangeYmd } from "@/lib/utils";
 import type { TacticCategory, TacticDay, TacticRow } from "@/types";
 import type { TabProps } from "./EventWorkspace";
@@ -35,6 +35,105 @@ const SPOT_COLORS = [
   "#3b82f6", // blue
   "#a855f7", // violet
 ];
+
+/** Row highlight color picker — portal-anchored so it is never clipped by
+    the horizontally scrollable table container. */
+function RowColorPicker({ color, onPick }: { color: string; onPick: (c: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        title="Row color"
+        onClick={() => setOpen((o) => !o)}
+        style={{ background: color || "#ffffff" }}
+        className={`h-7 w-7 shrink-0 cursor-pointer rounded border p-0.5 ${
+          color ? "border-slate-400" : "border-slate-300"
+        }`}
+      />
+      <AnchoredPopover open={open} anchor={btnRef} onClose={() => setOpen(false)} className="p-1.5">
+        <div className="flex gap-1">
+          {SPOT_COLORS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              title={c === "#ffffff" ? "No color" : c}
+              onClick={() => {
+                onPick(c === "#ffffff" ? "" : c);
+                setOpen(false);
+              }}
+              style={{ background: c }}
+              className={`h-5 w-5 shrink-0 rounded-full border transition-transform ${
+                (color || "#ffffff") === c
+                  ? "scale-110 border-slate-900 ring-1 ring-slate-900"
+                  : "border-slate-300 hover:scale-110"
+              }`}
+            />
+          ))}
+        </div>
+      </AnchoredPopover>
+    </>
+  );
+}
+
+/** LS crew multi-select — portal-anchored for the same clipping reason. */
+function LsCrewPicker({
+  value,
+  photographers,
+  onChange,
+}: {
+  value: string;
+  photographers: { id: string; acronym: string; acronymAuto?: boolean; name: string }[];
+  onChange: (v: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const selected = (value || "").split(",").map((s) => s.trim()).filter(Boolean);
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex h-8 min-w-16 items-center truncate rounded-md border border-slate-300 bg-white px-2 text-xs outline-none focus:border-blue-500"
+      >
+        <span className="truncate">
+          {selected.length ? selected.join(", ") : "+ LS"}
+        </span>
+      </button>
+      <AnchoredPopover open={open} anchor={btnRef} onClose={() => setOpen(false)} className="max-h-52 w-52 overflow-y-auto p-1.5">
+        <p className="px-2 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+          LS crew for this spot
+        </p>
+        {photographers.map((p) => {
+          const on = selected.includes(p.acronym);
+          return (
+            <label
+              key={p.id}
+              className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-slate-50"
+            >
+              <input
+                type="checkbox"
+                checked={on}
+                onChange={() => {
+                  const next = on
+                    ? selected.filter((a) => a !== p.acronym)
+                    : [...selected, p.acronym];
+                  onChange(next.join(", "));
+                }}
+                className="h-3.5 w-3.5 accent-blue-600"
+              />
+              {!p.acronymAuto && <span className="font-bold">{p.acronym}</span>}
+              <span className="truncate text-slate-500">{p.name}</span>
+            </label>
+          );
+        })}
+      </AnchoredPopover>
+    </>
+  );
+}
 
 /** "7:00 AM" → "07:00" for <input type="time"> */
 function to24(t: string): string {
@@ -338,7 +437,6 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
   // rows whose spot cell shows a free-form input instead of the position dropdown
   const [customLinkRows, setCustomLinkRows] = useState<Set<string>>(new Set());
   const [customLensRows, setCustomLensRows] = useState<Set<string>>(new Set());
-  const [openColorRow, setOpenColorRow] = useState<string | null>(null);
 
   function update(id: string, key: keyof TacticRow, value: string) {
     setRows((rs) => rs.map((r) => (r.id === id ? { ...r, [key]: value } : r)));
@@ -863,45 +961,10 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
                           </div>
                         </td>
                         <td className="px-2 py-2">
-                          <div className="relative">
-                            <button
-                              title="Row color"
-                              onClick={() =>
-                                setOpenColorRow((o) => (o === r.id ? null : r.id))
-                              }
-                              style={{ background: r.color || "#ffffff" }}
-                              className={`h-7 w-7 shrink-0 cursor-pointer rounded border p-0.5 ${
-                                r.color ? "border-slate-400" : "border-slate-300"
-                              }`}
-                            />
-                            {openColorRow === r.id && (
-                              <>
-                                <button
-                                  aria-label="Close color picker"
-                                  onClick={() => setOpenColorRow(null)}
-                                  className="fixed inset-0 z-10 cursor-default"
-                                />
-                                <div className="absolute left-0 top-8 z-20 flex gap-1 rounded-md border border-slate-200 bg-white p-1.5 shadow-lg">
-                                  {SPOT_COLORS.map((c) => (
-                                    <button
-                                      key={c}
-                                      title={c === "#ffffff" ? "No color" : c}
-                                      onClick={() => {
-                                        update(r.id, "color", c === "#ffffff" ? "" : c);
-                                        setOpenColorRow(null);
-                                      }}
-                                      style={{ background: c }}
-                                      className={`h-5 w-5 shrink-0 rounded-full border transition-transform ${
-                                        (r.color || "#ffffff") === c
-                                          ? "scale-110 border-slate-900 ring-1 ring-slate-900"
-                                          : "border-slate-300 hover:scale-110"
-                                      }`}
-                                    />
-                                  ))}
-                                </div>
-                              </>
-                            )}
-                          </div>
+                          <RowColorPicker
+                            color={r.color}
+                            onPick={(c) => update(r.id, "color", c)}
+                          />
                         </td>
                         <td className="px-3 py-2">
                           {isFitnessIndoor ? (
@@ -991,60 +1054,11 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
                         </td>
                         {isFitnessIndoor && (
                           <td className="px-3 py-2">
-                            {(() => {
-                              const selected = (r.ls || "").split(",").map((s) => s.trim()).filter(Boolean);
-                              const key = `ls-${r.id}`;
-                              return (
-                                <div className="relative">
-                                  <button
-                                    type="button"
-                                    onClick={() => setOpenColorRow((o) => (o === key ? null : key))}
-                                    className="flex h-8 min-w-16 items-center truncate rounded-md border border-slate-300 bg-white px-2 text-xs outline-none focus:border-blue-500"
-                                  >
-                                    <span className="truncate">
-                                      {selected.length ? selected.join(", ") : "+ LS"}
-                                    </span>
-                                  </button>
-                                  {openColorRow === key && (
-                                    <>
-                                      <button
-                                        aria-label="Close"
-                                        onClick={() => setOpenColorRow(null)}
-                                        className="fixed inset-0 z-10 cursor-default"
-                                      />
-                                      <div className="absolute left-0 top-9 z-20 max-h-52 w-52 overflow-y-auto rounded-md border border-slate-200 bg-white p-1.5 shadow-lg">
-                                        <p className="px-2 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                                          LS crew for this spot
-                                        </p>
-                                        {event.photographers.map((p) => {
-                                          const on = selected.includes(p.acronym);
-                                          return (
-                                            <label
-                                              key={p.id}
-                                              className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-slate-50"
-                                            >
-                                              <input
-                                                type="checkbox"
-                                                checked={on}
-                                                onChange={() => {
-                                                  const next = on
-                                                    ? selected.filter((a) => a !== p.acronym)
-                                                    : [...selected, p.acronym];
-                                                  update(r.id, "ls", next.join(", "));
-                                                }}
-                                                className="h-3.5 w-3.5 accent-blue-600"
-                                              />
-                                              {!p.acronymAuto && <span className="font-bold">{p.acronym}</span>}
-                                              <span className="truncate text-slate-500">{p.name}</span>
-                                            </label>
-                                          );
-                                        })}
-                                      </div>
-                                    </>
-                                  )}
-                                </div>
-                              );
-                            })()}
+                            <LsCrewPicker
+                              value={r.ls}
+                              photographers={event.photographers}
+                              onChange={(v) => update(r.id, "ls", v)}
+                            />
                           </td>
                         )}
                         <td className="px-3 py-2">
