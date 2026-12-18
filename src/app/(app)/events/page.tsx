@@ -80,7 +80,8 @@ export default async function EventsPage(props: {
   }
 
   const upcoming = dto.filter((e) => e.status !== "archived" && e.status !== "completed");
-  const past = dto.filter((e) => e.status === "archived" || e.status === "completed");
+  const completed = dto.filter((e) => e.status === "completed");
+  const archived = dto.filter((e) => e.status === "archived");
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -129,14 +130,27 @@ export default async function EventsPage(props: {
               </div>
             </section>
           )}
-          {past.length > 0 && (
+          {completed.length > 0 && (
             <section>
               <h2 className="mb-3 flex items-baseline gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
-                Completed / Archived
-                <span className="font-medium normal-case text-slate-400">{past.length}</span>
+                Completed
+                <span className="font-medium normal-case text-slate-400">{completed.length}</span>
               </h2>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {past.map((e) => (
+                {completed.map((e) => (
+                  <EventCard key={e.id} event={e} dim isAdmin={isAdmin} />
+                ))}
+              </div>
+            </section>
+          )}
+          {archived.length > 0 && (
+            <section>
+              <h2 className="mb-3 flex items-baseline gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
+                Archived
+                <span className="font-medium normal-case text-slate-400">{archived.length}</span>
+              </h2>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {archived.map((e) => (
                   <EventCard key={e.id} event={e} dim isAdmin={isAdmin} />
                 ))}
               </div>

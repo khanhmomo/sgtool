@@ -4,6 +4,7 @@ import { Event } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { validCameraKey } from "@/lib/camera-key";
 import { dateRangeYmd } from "@/lib/utils";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -30,7 +31,7 @@ const teamView = (e: { photographers?: { id: string; acronym?: string; name?: st
 const eventDates = (e: { date?: string; endDate?: string }) =>
   dateRangeYmd((e.date || "").slice(0, 10), (e.endDate || "").slice(0, 10) || (e.date || "").slice(0, 10), 31);
 
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_handler(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   const key = new URL(req.url).searchParams.get("key");
   const { event, user, keyOk } = await access(id, key);
@@ -57,7 +58,7 @@ export async function GET(req: Request, ctx: Ctx) {
   return NextResponse.json(body);
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_handler(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   const key = new URL(req.url).searchParams.get("key");
   const { event, user } = await access(id, key);
@@ -81,3 +82,6 @@ export async function POST(req: Request, ctx: Ctx) {
   await event.save();
   return NextResponse.json({ ok: true, checks });
 }
+
+export const GET = withTelemetry("/api/events/[id]/camera-check", GET_handler);
+export const POST = withTelemetry("/api/events/[id]/camera-check", POST_handler);

@@ -1,10 +1,16 @@
 import { NextResponse } from "next/server";
 import { extractCoords, isShortMapLink, parseLatLngText } from "@/lib/coords";
 import { resolveShortLink } from "@/lib/resolve-map";
+import { withTelemetry } from "@/lib/api-telemetry";
+import { rateLimit, clientIp } from "@/lib/rate-limit";
 
 // GET /api/resolve-map?url=… — public (photographer site) resolver for map links → coords.
 // Restricted to map link shapes / literal lat,lng so it can't be used as an open proxy.
-export async function GET(req: Request) {
+async function GET_handler(req: Request) {
+  // the server fetch inside makes this a potential proxy/abuse vector — damp it
+  if (!rateLimit(`rm:${clientIp(req)}`, 60, 60 * 1000)) {
+    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+  }
   const url = new URL(req.url).searchParams.get("url") || "";
 
   const literal = parseLatLngText(url);
@@ -50,3 +56,5 @@ export async function GET(req: Request) {
   }
   return NextResponse.json({ error: "Couldn't resolve link" }, { status: 404 });
 }
+
+export const GET = withTelemetry("/api/resolve-map", GET_handler);

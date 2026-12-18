@@ -3,13 +3,14 @@ import { connectDB } from "@/lib/db";
 import { Event, CameraCheckSubmission } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { sendCameraCheckDeniedEmail } from "@/lib/mail";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 type Ctx = { params: Promise<{ id: string }> };
 
 // POST /api/events/[id]/camera-check/review
 // Body: { submissionId, action: "accept" | "deny", reason? }
 // Marks the submission reviewed and emails the photographer their outcome.
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_handler(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -77,3 +78,5 @@ export async function POST(req: Request, ctx: Ctx) {
 
   return NextResponse.json({ ok: true, review: sub.review, emailSent, emailError });
 }
+
+export const POST = withTelemetry("/api/events/[id]/camera-check/review", POST_handler);

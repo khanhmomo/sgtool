@@ -2,12 +2,16 @@ import { NextResponse } from "next/server";
 import crypto from "crypto";
 import { z } from "zod";
 import { connectDB } from "@/lib/db";
+import { logActivity } from "@/lib/activity";
+import { reconcileEventById } from "@/lib/lifecycle-engine";
+import { invalidateDashboardCache } from "@/app/api/admin/dashboard/route";
 import { Event, Template } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { serializeEvent } from "@/lib/serialize";
 import { fetchBestof } from "@/lib/bestof";
 import { normBreakTables, normStationName } from "@/lib/hyrox-breaks";
 import type { EventDoc, HyroxDayPlan } from "@/types";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 const createSchema = z.object({
   name: z.string().min(2).max(200),
@@ -25,7 +29,7 @@ const createSchema = z.object({
 // GET /api/events — light list for pickers (e.g. importing break schedules
 // into a Bookshelf template). Returns name/dates plus each HYROX day's
 // normalized break tables — no heavy fields.
-export async function GET() {
+async function GET_handler() {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
@@ -67,7 +71,7 @@ export async function GET() {
   });
 }
 
-export async function POST(req: Request) {
+async function POST_handler(req: Request) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
@@ -124,11 +128,28 @@ export async function POST(req: Request) {
     organizer: d.organizer || "",
     website: d.website || "",
     status: "planning",
-    shareSlug: crypto.randomBytes(4).toString("hex"), // e.g. a1b2c3d4
+    shareSlug: crypto.randomBytes(16).toString("hex"),
     documents,
     checklist,
     bestof: d.bestofUrl ? await fetchBestof(d.bestofUrl) : null,
   });
+  void logActivity({
+    actor: user.id,
+    actorAcronym: user.acronym,
+    event: event._id,
+    eventName: event.name,
+    action: "created",
+    detail: `${event.type} · ${event.date}${event.endDate && event.endDate !== event.date ? ` – ${event.endDate}` : ""}`,
+  });
 
-  return NextResponse.json({ event: serializeEvent(event) }, { status: 201 });
+  // Newly created events are auto-managed from birth — evaluate immediately
+  // so an event created with a complete setup can be born Ready, and one
+  // created with a past date doesn't sit in Planning wrongly.
+  invalidateDashboardCache();
+  await reconcileEventById(String(event._id), "trigger");
+  const fresh = await Event.findById(event._id);
+  return NextResponse.json({ event: serializeEvent(fresh || event) }, { status: 201 });
 }
+
+export const GET = withTelemetry("/api/events", GET_handler);
+export const POST = withTelemetry("/api/events", POST_handler);

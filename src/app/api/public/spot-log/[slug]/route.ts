@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { connectDB } from "@/lib/db";
 import { Event } from "@/lib/models";
 import crypto from "crypto";
+import { logActivity } from "@/lib/activity";
+import { logServerError } from "@/lib/errors";
+import { withTelemetry } from "@/lib/api-telemetry";
+import { rateLimit, clientIp } from "@/lib/rate-limit";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
@@ -12,6 +16,7 @@ interface TacticRowLite {
 
 interface EventLite {
   _id: unknown;
+  name?: string;
   photographers?: { id: string; acronym?: string; acronymAuto?: boolean; name?: string }[];
   tacticDays?: { published?: boolean; rows?: TacticRowLite[] }[];
   tactic?: TacticRowLite[];
@@ -50,7 +55,7 @@ function assignedSpots(event: EventLite, acronym: string): string[] {
 async function loadEvent(slug: string): Promise<EventLite | null> {
   await connectDB();
   return (await Event.findOne({ shareSlug: slug })
-    .select("photographers tacticDays tactic tacticPublished locationLogs")
+    .select("name photographers tacticDays tactic tacticPublished locationLogs")
     .lean()) as EventLite | null;
 }
 
@@ -61,12 +66,18 @@ function findPhotographer(event: EventLite, acronym: string) {
 }
 
 // GET /api/public/spot-log/[slug]?acronym=XX — identity gate + assigned spots
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_handler(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const acronym = (new URL(req.url).searchParams.get("acronym") || "").trim().toUpperCase();
   if (!acronym) return NextResponse.json({ error: "Please enter your acronym" }, { status: 400 });
 
-  const event = await loadEvent(slug);
+  let event: EventLite | null;
+  try {
+    event = await loadEvent(slug);
+  } catch (err) {
+    logServerError("GET /api/public/spot-log/[slug]", err);
+    return NextResponse.json({ error: "Service temporarily unavailable" }, { status: 503 });
+  }
   if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
 
   const match = findPhotographer(event, acronym);
@@ -82,7 +93,10 @@ export async function GET(req: Request, ctx: Ctx) {
 }
 
 // POST /api/public/spot-log/[slug] — record a one-shot location fix
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_handler(req: Request, ctx: Ctx) {
+  if (!rateLimit(`sl:${clientIp(req)}`, 120, 60 * 1000)) {
+    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+  }
   const { slug } = await ctx.params;
   const body = await req.json().catch(() => null);
   if (!body) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
@@ -102,7 +116,13 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Invalid accuracy" }, { status: 400 });
   }
 
-  const event = await loadEvent(slug);
+  let event: EventLite | null;
+  try {
+    event = await loadEvent(slug);
+  } catch (err) {
+    logServerError("POST /api/public/spot-log/[slug]", err);
+    return NextResponse.json({ error: "Service temporarily unavailable" }, { status: 503 });
+  }
   if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
 
   const match = findPhotographer(event, acronym);
@@ -144,7 +164,24 @@ export async function POST(req: Request, ctx: Ctx) {
     sentAt: new Date(),
   };
 
-  await connectDB();
-  await Event.updateOne({ _id: event._id }, { $push: { locationLogs: entry } });
+  const priorCount = (event.locationLogs || []).filter((l) => l.acronym === acronym).length;
+  if (priorCount >= 40) {
+    return NextResponse.json({ error: "Location log limit reached for this event" }, { status: 429 });
+  }
+
+  try {
+    await connectDB();
+    await Event.updateOne({ _id: event._id }, { $push: { locationLogs: entry } });
+  } catch (err) {
+    logServerError("POST /api/public/spot-log/[slug] write", err, { eventId: String(event._id), eventName: event.name || "" });
+    return NextResponse.json({ error: "Could not save your location — please try again" }, { status: 503 });
+  }
+  void logActivity({
+    actor: "public", actorAcronym: acronym, event: event._id,
+    action: "gpx_submitted", eventName: event.name || "", detail: label,
+  });
   return NextResponse.json({ ok: true, label });
 }
+
+export const GET = withTelemetry("/api/public/spot-log/[slug]", GET_handler);
+export const POST = withTelemetry("/api/public/spot-log/[slug]", POST_handler);

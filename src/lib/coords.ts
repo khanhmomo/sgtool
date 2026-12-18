@@ -128,9 +128,21 @@ export function extractCoords(url: string): ParsedCoords | null {
   return null;
 }
 
-/** True if the link is a short share link that must be resolved server-side. */
+/** True if the link is a short share link that must be resolved server-side.
+ *  Exact-host matching — a substring test would pass attacker-controlled
+ *  hosts like "goo.gl.evil.com" or "evil.com/goo.gl/maps" to the server-side
+ *  fetcher (SSRF). */
 export function isShortMapLink(url: string): boolean {
-  return /(maps\.app\.goo\.gl|goo\.gl\/maps|share\.google)/i.test(url.trim());
+  try {
+    const u = new URL(url.trim());
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    const host = u.hostname.toLowerCase();
+    if (host === "maps.app.goo.gl" || host === "share.google") return true;
+    if (host === "goo.gl" && u.pathname.startsWith("/maps")) return true;
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 /** Extract raw "lat, lng" text the user may have typed directly. */

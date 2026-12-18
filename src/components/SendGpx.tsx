@@ -21,15 +21,19 @@ function CaptureStep({
   sending: boolean;
 }) {
   const [fix, setFix] = useState<Fix | null>(null);
-  const [err, setErr] = useState("");
+  // geolocation support is a constant of the browser environment — evaluated
+  // once in a lazy initializer rather than inside an effect
+  const [err, setErr] = useState(() =>
+    typeof navigator !== "undefined" && !navigator.geolocation
+      ? "This browser can't read GPS — try your phone's default browser"
+      : ""
+  );
   const [elapsed, setElapsed] = useState(0);
-  const startRef = useRef(Date.now());
+  const startRef = useRef(0);
 
   useEffect(() => {
-    if (!navigator.geolocation) {
-      setErr("This browser can't read GPS — try your phone's default browser");
-      return;
-    }
+    if (!navigator.geolocation) return;
+    startRef.current = Date.now();
     let best: Fix | null = null;
     const watch = navigator.geolocation.watchPosition(
       (pos) => {

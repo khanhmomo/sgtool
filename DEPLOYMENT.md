@@ -139,10 +139,27 @@ Click "Environment Variables" section:
 - Environment: Production (only)
 - ⚠️ Update this after first deploy with your actual Vercel URL
 
-**4. BLOB_READ_WRITE_TOKEN** (for file uploads)
-- Key: `BLOB_READ_WRITE_TOKEN`
-- Value: We'll create this in Step 3.4
-- Environment: Production, Preview, Development (all checked)
+**4. BLOB_READ_WRITE_TOKEN** (legacy — file storage is Cloudflare R2 now, see item 6; not required)
+
+**5. CRON_SECRET** (required — secures the lifecycle/monitoring scheduler)
+- Key: `CRON_SECRET`
+- Value: `openssl rand -base64 32`
+- Environment: Production
+- Without it `GET /api/cron/lifecycle` refuses to run: no automatic event status
+  transitions and no health probes. `vercel.json` registers a **per-minute** cron —
+  minute granularity requires Vercel **Pro**. On Hobby, wire an external scheduler
+  (cron-job.org, GitHub Actions) to hit the endpoint every minute with header
+  `Authorization: Bearer <CRON_SECRET>`. See `LIFECYCLE.md`.
+
+**6. R2 storage** (file uploads/downloads — camera check, GPX, documents)
+- Keys: `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `R2_PUBLIC_BASE_URL`
+- Environment: Production, Preview, Development
+
+**7. GEMINI_API_KEY** (camera check AI analysis)
+- Key: `GEMINI_API_KEY` — optional; camera check returns a clear unavailable error without it
+
+**8. GMAIL_USER / GMAIL_APP_PASSWORD** (welcome emails for new accounts)
+- Optional; account creation succeeds without them, the welcome email is skipped
 
 ### 3.4 Create Vercel Blob Store
 1. In Vercel dashboard, go to **Storage** tab

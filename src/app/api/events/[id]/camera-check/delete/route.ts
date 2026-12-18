@@ -3,6 +3,7 @@ import { connectDB } from "@/lib/db";
 import { Event, CameraCheckSubmission } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { removeStoredObject } from "@/lib/files";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -11,7 +12,7 @@ type Ctx = { params: Promise<{ id: string }> };
 // DEV TOOL — deletes a camera-check submission AND its stored photos so test
 // check-ins can be cleaned up while the feature is in development.
 // TODO: remove once camera check ships.
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_handler(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -38,3 +39,5 @@ export async function POST(req: Request, ctx: Ctx) {
 
   return NextResponse.json({ ok: true, deletedPhotos: urls.length });
 }
+
+export const POST = withTelemetry("/api/events/[id]/camera-check/delete", POST_handler);

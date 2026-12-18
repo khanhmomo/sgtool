@@ -4,6 +4,7 @@ import { Preference } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { fetchBestof } from "@/lib/bestof";
 import { TYPE_GROUPS } from "@/lib/preference-groups";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 async function requireAdmin() {
   const user = await requireUser();
@@ -13,7 +14,7 @@ async function requireAdmin() {
 }
 
 // GET /api/preferences — admin editor data
-export async function GET() {
+async function GET_handler() {
   const { error } = await requireAdmin();
   if (error) return error;
   await connectDB();
@@ -31,7 +32,7 @@ export async function GET() {
 // PUT /api/preferences — upsert one event type's preference.
 // Body: { type, description, links: string[] } — links are plain URLs; any
 // link not already resolved gets fetched through fetchBestof at save time.
-export async function PUT(req: Request) {
+async function PUT_handler(req: Request) {
   const { error } = await requireAdmin();
   if (error) return error;
   const body = await req.json().catch(() => null);
@@ -89,3 +90,6 @@ export async function PUT(req: Request) {
     },
   });
 }
+
+export const GET = withTelemetry("/api/preferences", GET_handler);
+export const PUT = withTelemetry("/api/preferences", PUT_handler);

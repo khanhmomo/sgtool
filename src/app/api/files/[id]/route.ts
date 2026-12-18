@@ -3,6 +3,7 @@ import { connectDB } from "@/lib/db";
 import { Event, FileDoc } from "@/lib/models";
 import { serializeFile } from "@/lib/serialize";
 import { requireUser } from "@/auth";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -15,7 +16,7 @@ async function canManage(user: { id: string; role?: string }, doc: { ownerId: un
   return !!ev && (ev.teamLeaders || []).some((t: unknown) => String(t) === String(user.id));
 }
 
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_handler(req: Request, ctx: Ctx) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await ctx.params;
@@ -34,7 +35,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   return NextResponse.json({ ok: true, file: serializeFile(doc) });
 }
 
-export async function DELETE(_req: Request, ctx: Ctx) {
+async function DELETE_handler(_req: Request, ctx: Ctx) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await ctx.params;
@@ -56,3 +57,6 @@ export async function DELETE(_req: Request, ctx: Ctx) {
   await FileDoc.deleteOne({ _id: id });
   return NextResponse.json({ ok: true });
 }
+
+export const PATCH = withTelemetry("/api/files/[id]", PATCH_handler);
+export const DELETE = withTelemetry("/api/files/[id]", DELETE_handler);

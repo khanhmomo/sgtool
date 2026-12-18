@@ -8,12 +8,36 @@ import { serializeEvent } from "@/lib/serialize";
 import { Button, Empty } from "@/components/ui";
 import EventCard from "@/components/EventCard";
 import type { EventDTO } from "@/types";
+import AdminDashboardClient from "@/components/admin/AdminDashboardClient";
+import type { DashFilters } from "@/lib/admin-dashboard";
 
 export const dynamic = "force-dynamic";
 
-export default async function DashboardPage() {
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string>>;
+}) {
   const session = await auth();
   if (!session?.user?.id) redirect("/login");
+
+  // ── Admin: global operations command center ──
+  if ((session.user as { role?: string }).role === "admin") {
+    const sp = await searchParams;
+    const filters: DashFilters = {
+      range: sp.range || "7d",
+      type: sp.type || "",
+      country: sp.country || "",
+      tl: sp.tl || "",
+      status: sp.status || "",
+    };
+    // The page is a thin shell by design: auth + initial URL state only.
+    // Data flows client-side through SWR — making tab switches instant,
+    // background refreshes non-destructive, and return visits cached.
+    return <AdminDashboardClient initialTab={sp.tab || "command"} initialFilters={filters} initialView={sp.view || "overview"} initialMonRange={sp.mrange || "24h"} />;
+  }
+
+  // ── Team leader: personal dashboard ──
   const acronym = (session.user as { acronym?: string }).acronym || "";
 
   await connectDB();

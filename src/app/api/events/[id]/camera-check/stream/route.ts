@@ -3,6 +3,7 @@ import { Event, CameraCheckSubmission } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { validCameraKey } from "@/lib/camera-key";
 import mongoose from "mongoose";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -12,7 +13,7 @@ type Ctx = { params: Promise<{ id: string }> };
 /** Live camera-check stream — SSE backed by a MongoDB change stream on the
     event doc. Clients get pushed updates in real time; browser EventSource
     auto-reconnects when the serverless function hits maxDuration. */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_handler(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   const key = new URL(req.url).searchParams.get("key");
   const keyOk = validCameraKey(id, key);
@@ -87,3 +88,5 @@ export async function GET(req: Request, ctx: Ctx) {
     },
   });
 }
+
+export const GET = withTelemetry("/api/events/[id]/camera-check/stream", GET_handler);

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { connectDB } from "@/lib/db";
 import { User } from "@/lib/models";
 import { requireAdmin } from "@/auth";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 const schema = z.object({
   name: z.string().min(2).max(80),
@@ -16,7 +17,7 @@ const schema = z.object({
   password: z.string().min(6).max(100),
 });
 
-export async function POST(req: Request) {
+async function POST_handler(req: Request) {
   try {
     const admin = await requireAdmin();
     if (!admin) {
@@ -62,3 +63,5 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Registration failed." }, { status: 500 });
   }
 }
+
+export const POST = withTelemetry("/api/register", POST_handler);

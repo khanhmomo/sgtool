@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectDB } from "@/lib/db";
 import { Event } from "@/lib/models";
 import { requireUser } from "@/auth";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -9,7 +10,7 @@ type Ctx = { params: Promise<{ id: string }> };
 // Photographer sends are external append-only writes: they don't flow through
 // the workspace PATCH machinery, so the course tab polls this small payload
 // instead of relying on full-event sync.
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_handler(_req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -26,7 +27,7 @@ export async function GET(_req: Request, ctx: Ctx) {
 // DELETE /api/events/[id]/spot-log — body: { logId }
 // Removes one photographer location log from the event. Owner, co-leader,
 // or admin only.
-export async function DELETE(req: Request, ctx: Ctx) {
+async function DELETE_handler(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -43,3 +44,6 @@ export async function DELETE(req: Request, ctx: Ctx) {
   if (!res.matchedCount) return NextResponse.json({ error: "Event not found" }, { status: 404 });
   return NextResponse.json({ ok: true });
 }
+
+export const GET = withTelemetry("/api/events/[id]/spot-log", GET_handler);
+export const DELETE = withTelemetry("/api/events/[id]/spot-log", DELETE_handler);

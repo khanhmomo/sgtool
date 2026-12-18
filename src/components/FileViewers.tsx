@@ -12,12 +12,13 @@ import {
   FileText,
   ExternalLink,
 } from "lucide-react";
-import * as pdfjs from "pdfjs-dist";
 import { cn, fmtSize } from "@/lib/utils";
 import { Button } from "@/components/ui";
 import type { FileDTO } from "@/types";
 
-pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+// pdf.js is heavy (~400 KB gz) and only needed when a PDF is actually opened —
+// it is dynamically imported inside the viewer effect so pages that merely
+// list files (the public photographer page above all) never pay for it.
 
 // ── PDF viewer (embedded, zoom/fullscreen/download) ────────────────────────
 export function PdfViewer({ file, onClose }: { file: FileDTO; onClose: () => void }) {
@@ -34,6 +35,8 @@ export function PdfViewer({ file, onClose }: { file: FileDTO; onClose: () => voi
     wrap.innerHTML = "";
     (async () => {
       try {
+        const pdfjs = await import("pdfjs-dist");
+        pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
         const doc = await pdfjs.getDocument({ url: file.url }).promise;
         const width = wrap.clientWidth || 360;
         const dpr = Math.min(3, window.devicePixelRatio || 1);

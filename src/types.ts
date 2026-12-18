@@ -294,6 +294,13 @@ export interface EventDTO {
   organizer: string;
   website: string;
   status: EventStatus;
+  statusMode?: "auto" | "manual";
+  statusOverrideBy?: string;
+  statusOverrideByAcronym?: string;
+  statusOverrideAt?: string | null;
+  statusOverrideReason?: string;
+  lifecycleFlag?: string;
+  lifecycleEvaluatedAt?: string | null;
   shareSlug: string | null;
   venue: VenueInfo;
   hotels: HotelInfo[];

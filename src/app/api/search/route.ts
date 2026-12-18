@@ -3,9 +3,10 @@ import { connectDB } from "@/lib/db";
 import { Event, FileDoc, Template } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { serializeEvent, serializeFile, serializeTemplate } from "@/lib/serialize";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 // GET /api/search?q= — searches the Team Leader's events, templates and files.
-export async function GET(req: Request) {
+async function GET_handler(req: Request) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
@@ -79,3 +80,5 @@ export async function GET(req: Request) {
     positions,
   });
 }
+
+export const GET = withTelemetry("/api/search", GET_handler);

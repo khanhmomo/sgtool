@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { connectDB } from "@/lib/db";
 import { Event, CameraCheckSubmission } from "@/lib/models";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
@@ -8,7 +9,7 @@ type Ctx = { params: Promise<{ slug: string }> };
 // Public identity gate for the camera-check flow: confirms the acronym is on
 // the roster and reports the state of their latest check-in, so the
 // photographer site can short-circuit before opening the form.
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_handler(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const acronym = (new URL(req.url).searchParams.get("acronym") || "").trim().toUpperCase();
   if (!acronym) return NextResponse.json({ error: "Please enter your acronym" }, { status: 400 });
@@ -40,3 +41,5 @@ export async function GET(req: Request, ctx: Ctx) {
 
   return NextResponse.json({ ok: true, state: sub?.review?.status || "none" });
 }
+
+export const GET = withTelemetry("/api/public/camera-check/[slug]/status", GET_handler);

@@ -5,10 +5,11 @@ import { serializeEvent } from "@/lib/serialize";
 import { requireUser } from "@/auth";
 import { renderToBuffer } from "@react-pdf/renderer";
 import { HotelPdf } from "@/lib/hotel-pdf";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+async function GET_handler(_req: Request, ctx: { params: Promise<{ id: string }> }) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await ctx.params;
@@ -27,3 +28,5 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     },
   });
 }
+
+export const GET = withTelemetry("/api/events/[id]/hotel-pdf", GET_handler);

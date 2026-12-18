@@ -6,6 +6,7 @@ import { Event, Template } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { serializeEvent } from "@/lib/serialize";
 import type { DocCategory } from "@/types";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -13,7 +14,7 @@ const schema = z.object({ templateId: z.string().min(1) });
 
 // POST /api/events/:id/add-template — copy a Bookshelf template into the event.
 // The event receives a snapshot copy: later template edits don't affect the event.
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_handler(req: Request, ctx: Ctx) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await ctx.params;
@@ -62,3 +63,5 @@ export async function POST(req: Request, ctx: Ctx) {
   await event.save();
   return NextResponse.json({ event: serializeEvent(event) });
 }
+
+export const POST = withTelemetry("/api/events/[id]/add-template", POST_handler);

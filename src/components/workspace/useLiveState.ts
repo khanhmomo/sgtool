@@ -48,7 +48,6 @@ export function useLiveState<T>(serverValue: T): [T, React.Dispatch<React.SetSta
     baseFp.current = incFp;
     if (!dirty) setLocal(serverValue);
     // dirty → keep local; its in-flight autosave wins server-side
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverValue]);
 
   return [local, setLocal];

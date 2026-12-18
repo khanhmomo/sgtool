@@ -43,8 +43,15 @@ export default function SettingsTab({
   const [form, setForm] = useState({
     name: event.name, type: event.type, date: event.date, endDate: event.endDate,
     location: event.location, country: event.country, organizer: event.organizer,
-    website: event.website, status: event.status,
+    website: event.website,
   });
+  // Status is NOT part of the autosave form: the lifecycle engine may
+  // transition it server-side at any time, and a stale form value patched
+  // back later would silently pin a manual override nobody intended.
+  // The select instead mirrors the server value and saves on change.
+  const [pendingStatus, setPendingStatus] = useState<{ base: EventStatus; value: EventStatus } | null>(null);
+  const statusSel = pendingStatus && pendingStatus.base === event.status ? pendingStatus.value : event.status;
+  const manual = (event.statusMode || "manual") === "manual";
   const [bestofUrl, setBestofUrl] = useState(event.bestof?.link || "");
   const [ownerId] = useState(event.ownerId);
   const [tls, setTls] = useState<{ id: string; name: string; acronym: string }[]>([]);
@@ -57,7 +64,7 @@ export default function SettingsTab({
   const saveKey = JSON.stringify({ form, ownerId, bestofUrl });
   useAutosave(saveKey, patch, (v) => {
     const { form: f, ownerId: o, bestofUrl: b } = JSON.parse(v);
-    return { ...f, status: f.status as EventStatus, ownerId: o, bestofUrl: b.trim() };
+    return { ...f, ownerId: o, bestofUrl: b.trim() };
   });
   // Co-leaders: full access like the creator. Saved immediately on add/remove.
   const [coLeaders, setCoLeaders] = useState<string[]>(event.teamLeaders || []);
@@ -150,13 +157,55 @@ export default function SettingsTab({
             </Select>
           </Field>
           <Field label="Status">
-            <Select value={form.status} onChange={set("status")}>
+            <Select
+              value={statusSel}
+              onChange={(ev) => {
+                const next = ev.target.value as EventStatus;
+                setPendingStatus({ base: event.status, value: next });
+                // deliberate human change — the server pins Manual Override mode
+                patch({ status: next, baseStatus: event.status } as Partial<typeof event>);
+              }}
+            >
               {Object.entries(STATUS_META).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v.label}
                 </option>
               ))}
             </Select>
+            {/* lifecycle management mode — the engine owns this status unless a human pins it */}
+            <div className={`mt-1.5 flex items-start gap-1.5 rounded-md px-2 py-1.5 text-[10px] leading-snug ${
+              manual ? "bg-violet-50 text-violet-800 ring-1 ring-violet-200" : "bg-slate-50 text-slate-500"
+            }`}>
+              {manual ? (
+                <>
+                  <span className="min-w-0 flex-1">
+                    <b>Manual override</b> — automatic lifecycle management is paused.
+                    {event.statusOverrideByAcronym && <> Pinned by {event.statusOverrideByAcronym}</>}
+                    {event.statusOverrideAt && <> on {fmtDate(event.statusOverrideAt)}</>}.
+                    {event.statusOverrideReason && <> Reason: {event.statusOverrideReason}</>}
+                  </span>
+                  <button
+                    type="button"
+                    className="shrink-0 rounded bg-violet-600 px-1.5 py-0.5 font-semibold text-white hover:bg-violet-700"
+                    onClick={() => patch({ statusMode: "auto" } as Partial<typeof event>)}
+                  >
+                    Resume automatic
+                  </button>
+                </>
+              ) : (
+                <span>
+                  <b>Automatic</b> — the lifecycle engine keeps this status in sync with the schedule
+                  (planning → ready → live → completed). Changing it manually pauses automation.
+                </span>
+              )}
+            </div>
+            {event.lifecycleFlag && (
+              <p className="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10px] font-medium leading-snug text-amber-700 ring-1 ring-amber-200">
+                {event.lifecycleFlag === "timezone-uncertain"
+                  ? "No reliable coordinates — automatic transitions near schedule boundaries are impossible. Add positions or venue coordinates."
+                  : "Invalid or missing schedule — automatic lifecycle management is disabled until dates are fixed."}
+              </p>
+            )}
           </Field>
           <Field label="Start date"><Input type="date" value={form.date} onChange={set("date")} /></Field>
           <Field label="End date"><Input type="date" value={form.endDate} onChange={set("endDate")} /></Field>

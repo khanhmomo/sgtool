@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/auth";
 import { extractCoords, isShortMapLink, parseLatLngText } from "@/lib/coords";
 import { resolveShortLink } from "@/lib/resolve-map";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 export interface ParseEntry {
   acronym: string;
@@ -21,7 +22,7 @@ export interface ParseResult {
 }
 
 // POST /api/parse-location — batch resolve map links to coordinates
-export async function POST(req: Request) {
+async function POST_handler(req: Request) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
@@ -84,3 +85,5 @@ export async function POST(req: Request) {
 
   return NextResponse.json({ results });
 }
+
+export const POST = withTelemetry("/api/parse-location", POST_handler);

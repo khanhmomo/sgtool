@@ -3,11 +3,12 @@ import { connectDB } from "@/lib/db";
 import { Template } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { serializeTemplate } from "@/lib/serialize";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 type Ctx = { params: Promise<{ id: string }> };
 
 // POST /api/templates/:id/copy — duplicate a bookshelf template
-export async function POST(_req: Request, ctx: Ctx) {
+async function POST_handler(_req: Request, ctx: Ctx) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await ctx.params;
@@ -26,3 +27,5 @@ export async function POST(_req: Request, ctx: Ctx) {
   });
   return NextResponse.json({ template: serializeTemplate(copy) }, { status: 201 });
 }
+
+export const POST = withTelemetry("/api/templates/[id]/copy", POST_handler);

@@ -6,6 +6,7 @@ import { User } from "@/lib/models";
 import { requireAdmin } from "@/auth";
 import { serializeUser } from "@/lib/serialize";
 import { sendWelcomeEmail } from "@/lib/mail";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 const createSchema = z.object({
   name: z.string().min(2).max(80),
@@ -26,7 +27,7 @@ function genTempPassword(): string {
 }
 
 /** GET /api/accounts — admin: list all TL accounts */
-export async function GET() {
+async function GET_handler() {
   const admin = await requireAdmin();
   if (!admin) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   await connectDB();
@@ -35,7 +36,7 @@ export async function GET() {
 }
 
 /** POST /api/accounts — admin: create a TL account (forces first-login password change) */
-export async function POST(req: Request) {
+async function POST_handler(req: Request) {
   const admin = await requireAdmin();
   if (!admin) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
@@ -98,3 +99,6 @@ export async function POST(req: Request) {
     { status: 201 }
   );
 }
+
+export const GET = withTelemetry("/api/accounts", GET_handler);
+export const POST = withTelemetry("/api/accounts", POST_handler);

@@ -37,6 +37,13 @@ export function serializeEvent(doc: any): EventDTO {
     organizer: e.organizer || "",
     website: e.website || "",
     status: e.status || "planning",
+    statusMode: e.statusMode || "manual",
+    statusOverrideBy: e.statusOverrideBy || "",
+    statusOverrideByAcronym: e.statusOverrideByAcronym || "",
+    statusOverrideAt: e.statusOverrideAt ? new Date(e.statusOverrideAt).toISOString() : null,
+    statusOverrideReason: e.statusOverrideReason || "",
+    lifecycleFlag: e.lifecycleFlag || "",
+    lifecycleEvaluatedAt: e.lifecycleEvaluatedAt ? new Date(e.lifecycleEvaluatedAt).toISOString() : null,
     shareSlug: e.shareSlug || null,
     venue: { ...EMPTY_VENUE, ...(e.venue || {}) },
     hotels: (
@@ -125,5 +132,42 @@ export function serializeUser(doc: any): UserDTO {
     mustChangePassword: !!u.mustChangePassword,
     active: u.active !== false,
     createdAt: u.createdAt || "",
+  };
+}
+
+/**
+ * Public-share serialization — the share link IS the access control for the
+ * photographer page, but that is no reason to ship internal data in the RSC
+ * payload. Only fields the public page actually renders are included; the
+ * internal event document carries much more (documents, checklist, contacts,
+ * locationLogs, camera-check state, ownership internals, lifecycle internals).
+ * Photographer emails are stripped — the roster visible to photographers
+ * needs names/phones/roles, never email addresses.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function serializePublicEvent(doc: any): EventDTO {
+  const full = serializeEvent(doc);
+  return {
+    ...full,
+    // ownership / lifecycle internals — never public
+    ownerId: "",
+    teamLeaders: [],
+    statusMode: "manual",
+    statusOverrideBy: "",
+    statusOverrideByAcronym: "",
+    statusOverrideAt: null,
+    statusOverrideReason: "",
+    lifecycleFlag: "",
+    lifecycleEvaluatedAt: null,
+    // internal working data — never public
+    transport: [],
+    schedule: [],
+    contacts: [],
+    locationLogs: [],
+    documents: [],
+    checklist: [],
+    cameraCheck: {},
+    // photographer emails stripped — everything else the public page renders stays
+    photographers: (full.photographers || []).map((p) => ({ ...p, email: "" })),
   };
 }

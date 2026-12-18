@@ -51,6 +51,14 @@ export default function AppShell({
   const sheetRef = useRef<HTMLDivElement>(null);
   const mobileSearchRef = useRef<HTMLInputElement>(null);
 
+  // Fixed-viewport shell for the admin command center ONLY — team leaders see
+  // a normal scrolling dashboard at the same route, and no other page is affected
+  const boundedShell = user.role === "admin" && pathname === "/dashboard";
+
+  const primaryNav = PRIMARY_NAV.map((item) =>
+    item.href === "/dashboard" && user.role === "admin" ? { ...item, label: "Admin" } : item
+  );
+
   const menuItems =
     user.role === "admin"
       ? [
@@ -104,7 +112,12 @@ export default function AppShell({
   );
 
   return (
-    <div className="flex min-h-svh flex-col">
+    <div
+      className={cn(
+        "flex min-h-svh flex-col",
+        boundedShell && "lg:h-svh lg:overflow-hidden"
+      )}
+    >
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="flex items-center gap-3 px-3 py-2 md:gap-6 md:px-6 md:py-3">
           <Link href="/dashboard" className="flex shrink-0 items-center gap-2.5">
@@ -118,7 +131,7 @@ export default function AppShell({
           </Link>
 
           <nav className="hidden shrink-0 items-center gap-1 md:flex">
-            {PRIMARY_NAV.map((item) => (
+            {primaryNav.map((item) => (
               <Link
                 key={item.href}
                 href={item.href}
@@ -271,12 +284,19 @@ export default function AppShell({
         </div>
       )}
 
-      <main className="min-w-0 flex-1 p-3 pb-20 md:p-6 md:pb-6">{children}</main>
+      <main
+        className={cn(
+          "min-w-0 flex-1 p-3 pb-20 md:p-6 md:pb-6",
+          boundedShell && "lg:flex lg:min-h-0 lg:flex-col lg:overflow-hidden lg:p-3 lg:pb-3"
+        )}
+      >
+        {children}
+      </main>
 
       {/* Mobile bottom tab bar */}
       <nav ref={navRef} className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden">
         <div className="grid grid-cols-4">
-          {PRIMARY_NAV.map((item) => {
+          {primaryNav.map((item) => {
             const Icon = item.icon;
             const active = isActive(item.href);
             return (

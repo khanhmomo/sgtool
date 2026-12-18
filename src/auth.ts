@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { authConfig } from "@/auth.config";
 import { connectDB } from "@/lib/db";
 import { User } from "@/lib/models";
+import { traceStage } from "@/lib/request-context";
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   ...authConfig,
@@ -41,7 +42,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 
 /** Require an authenticated user inside route handlers / server pages. */
 export async function requireUser() {
-  const session = await auth();
+  const session = await traceStage("auth", "session lookup", () => auth());
   if (!session?.user?.id) return null;
   const u = session.user as { acronym?: string; role?: string; mustChangePassword?: boolean };
   return {

@@ -4,6 +4,7 @@ import { connectDB } from "@/lib/db";
 import { Template } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { serializeTemplate } from "@/lib/serialize";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 const schema = z.object({
   title: z.string().min(1).max(200),
@@ -13,7 +14,7 @@ const schema = z.object({
 });
 
 // GET /api/templates?archived=1&q=
-export async function GET(req: Request) {
+async function GET_handler(req: Request) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const url = new URL(req.url);
@@ -25,17 +26,19 @@ export async function GET(req: Request) {
   const filter: any = { ownerId: user.id };
   if (!includeArchived) filter.archived = false;
   if (q) {
+    // user input is a literal search string, not a regex — escape it
+    const rx = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").slice(0, 100);
     filter.$or = [
-      { title: { $regex: q, $options: "i" } },
-      { body: { $regex: q, $options: "i" } },
-      { tags: { $regex: q, $options: "i" } },
+      { title: { $regex: rx, $options: "i" } },
+      { body: { $regex: rx, $options: "i" } },
+      { tags: { $regex: rx, $options: "i" } },
     ];
   }
   const templates = await Template.find(filter).sort({ updatedAt: -1 }).lean();
   return NextResponse.json({ templates: templates.map(serializeTemplate) });
 }
 
-export async function POST(req: Request) {
+async function POST_handler(req: Request) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
@@ -56,3 +59,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 }
+
+export const GET = withTelemetry("/api/templates", GET_handler);
+export const POST = withTelemetry("/api/templates", POST_handler);

@@ -5,12 +5,13 @@ import { CameraCheckSubmission } from "@/lib/models";
 import { analyzeCameraCheck, type CameraCheckAnalysis } from "@/lib/camera-check-ai";
 import { specForBrandModel } from "@/lib/camera-specs";
 import { storeFile } from "@/lib/storage";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 // POST /api/camera-check-test — one photographer check-in, multipart:
 //   acronym, cameraCount, eventLocation?
 //   per camera i: brand_i, model_i, purpose_i, photos_i (1-3 images)
 // Validates every camera, persists photos + analyses as one submission.
-export async function POST(req: Request) {
+async function POST_handler(req: Request) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
@@ -109,3 +110,5 @@ export async function POST(req: Request) {
     })),
   });
 }
+
+export const POST = withTelemetry("/api/camera-check-test", POST_handler);

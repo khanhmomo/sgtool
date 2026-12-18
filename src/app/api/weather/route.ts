@@ -1,9 +1,14 @@
 import { NextResponse } from "next/server";
+import { withTelemetry } from "@/lib/api-telemetry";
+import { rateLimit, clientIp } from "@/lib/rate-limit";
 
 // GET /api/weather?lat=..&lng=..&start=YYYY-MM-DD&end=YYYY-MM-DD
 //   or ?q=City,Country when no coords are known yet (server geocodes once).
 // Proxies Open-Meteo (no API key) and caches responses ~1h via Next fetch cache.
-export async function GET(req: Request) {
+async function GET_handler(req: Request) {
+  if (!rateLimit(`wx:${clientIp(req)}`, 60, 60 * 1000)) {
+    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+  }
   const url = new URL(req.url);
   let lat = parseFloat(url.searchParams.get("lat") || "");
   let lng = parseFloat(url.searchParams.get("lng") || "");
@@ -103,3 +108,5 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Weather lookup failed" }, { status: 500 });
   }
 }
+
+export const GET = withTelemetry("/api/weather", GET_handler);

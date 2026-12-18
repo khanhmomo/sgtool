@@ -5,6 +5,7 @@ import { connectDB } from "@/lib/db";
 import { User } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { serializeUser } from "@/lib/serialize";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 const schema = z.object({
   name: z.string().min(2).max(80).optional(),
@@ -14,12 +15,16 @@ const schema = z.object({
     .max(6)
     .regex(/^[A-Za-z0-9]+$/)
     .optional(),
-  image: z.string().max(500).optional(),
+  image: z
+    .string()
+    .max(500)
+    .refine((v) => v === "" || /^https?:\/\//i.test(v), { message: "Image must be an http(s) URL" })
+    .optional(),
   currentPassword: z.string().optional(),
   newPassword: z.string().min(8).max(100).optional(),
 });
 
-export async function PATCH(req: Request) {
+async function PATCH_handler(req: Request) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
@@ -66,3 +71,5 @@ export async function PATCH(req: Request) {
   if (!doc) return NextResponse.json({ error: "User not found" }, { status: 404 });
   return NextResponse.json({ user: serializeUser(doc) });
 }
+
+export const PATCH = withTelemetry("/api/me", PATCH_handler);

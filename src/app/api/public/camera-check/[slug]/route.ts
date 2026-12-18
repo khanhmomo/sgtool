@@ -5,6 +5,8 @@ import { analyzeCameraCheck, type CameraCheckAnalysis } from "@/lib/camera-check
 import { specForBrandModel } from "@/lib/camera-specs";
 import { acceptableChallengeCodes } from "@/lib/challenge-code";
 import { storeFile } from "@/lib/storage";
+import { withTelemetry } from "@/lib/api-telemetry";
+import { rateLimit, clientIp } from "@/lib/rate-limit";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
@@ -14,8 +16,18 @@ export const maxDuration = 60;
 // event page. No auth: the unguessable share slug is the capability. Multipart:
 //   acronym, cameraCount
 //   per camera i: brand_i, model_i, purpose_i, photos_i (1-3 images)
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_handler(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
+
+  // Abuse damping: each submission costs storage + up to 5 AI analyses.
+  // Per-IP limit plus a hard body-size precheck before buffering multipart.
+  if (!rateLimit(`cc:${clientIp(req)}`, 10, 60 * 60 * 1000)) {
+    return NextResponse.json({ error: "Too many submissions — please try again later" }, { status: 429 });
+  }
+  const contentLength = Number(req.headers.get("content-length") || 0);
+  if (contentLength > 90 * 1024 * 1024) {
+    return NextResponse.json({ error: "Upload too large" }, { status: 413 });
+  }
 
   if (!process.env.GEMINI_API_KEY) {
     return NextResponse.json({ error: "Camera check is temporarily unavailable" }, { status: 500 });
@@ -44,6 +56,15 @@ export async function POST(req: Request, ctx: Ctx) {
       { error: `Acronym "${acronym}" is not on the team list — check spelling or ask your team leader` },
       { status: 400 }
     );
+  }
+
+  // per-photographer cooldown — a legitimate photographer submits once per
+  // event; resubmission within two minutes means a mistake or abuse
+  const recent = await CameraCheckSubmission.findOne({
+    source: String(event._id), acronym, createdAt: { $gte: new Date(Date.now() - 2 * 60 * 1000) },
+  }).select("_id").lean();
+  if (recent) {
+    return NextResponse.json({ error: "A submission was just received — wait a moment before retrying" }, { status: 429 });
   }
 
   const eventLocation = [event.location, event.country].filter(Boolean).join(", ") || undefined;
@@ -185,3 +206,5 @@ export async function POST(req: Request, ctx: Ctx) {
     })),
   });
 }
+
+export const POST = withTelemetry("/api/public/camera-check/[slug]", POST_handler);

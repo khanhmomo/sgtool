@@ -4,9 +4,11 @@ import { Event, FileDoc, Template } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { storeFile } from "@/lib/storage";
 import { serializeFile } from "@/lib/serialize";
+import { withTelemetry } from "@/lib/api-telemetry";
+import { bufferRequest, captureError } from "@/lib/telemetry";
 
 // GET /api/files?eventId= | ?templateId= | (none = all mine)
-export async function GET(req: Request) {
+async function GET_handler(req: Request) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const url = new URL(req.url);
@@ -23,7 +25,7 @@ export async function GET(req: Request) {
 }
 
 // POST /api/files — multipart upload. Fields: file, eventId?, templateId?, category?, description?
-export async function POST(req: Request) {
+async function POST_handler(req: Request) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
@@ -54,15 +56,30 @@ export async function POST(req: Request) {
     if (!tp) return NextResponse.json({ error: "Template not found" }, { status: 404 });
   }
 
+  // upload processing telemetry — measures the actual storage write, not
+  // just the request. Failure categories distinguish invalid-file (422)
+  // from storage-service failures so ops can tell them apart.
+  const upStart = performance.now();
   let stored;
   try {
     stored = await storeFile(file);
   } catch (e) {
+    const msg = e instanceof Error ? e.message : "upload failed";
+    bufferRequest({
+      ts: new Date(), route: "upload:/api/files", method: "POST", status: 422,
+      durMs: performance.now() - upStart, ok: false, kind: "api", eventId,
+    });
+    captureError({ message: msg, category: "upload", severity: "warning", route: "/api/files", eventId });
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Upload failed. Please try again." },
       { status: 422 }
     );
   }
+  bufferRequest({
+    ts: new Date(), route: "upload:/api/files", method: "POST", status: 201,
+    durMs: performance.now() - upStart, ok: true, kind: "api", eventId,
+    bytes: file.size,
+  } as Parameters<typeof bufferRequest>[0]);
 
   const doc = await FileDoc.create({
     eventId: eventId || undefined,
@@ -82,3 +99,6 @@ export async function POST(req: Request) {
 
   return NextResponse.json({ file: serializeFile(doc) }, { status: 201 });
 }
+
+export const GET = withTelemetry("/api/files", GET_handler);
+export const POST = withTelemetry("/api/files", POST_handler);

@@ -21,10 +21,15 @@ body {
   font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
 }
 
-/* Leaflet overrides to match the design system */
+/* Leaflet overrides to match the design system. The background is the
+   SAME muted ocean tone as the basemap tiles: the world view fits all
+   inhabited continents inside a wide-shallow container, so horizontal
+   slack is geometrically forced — ocean-colored slack reads as open
+   water instead of broken emptiness. #b7ccd2 approximates google's
+   #aad3df ocean after the ops-muted-tiles filter. */
 .leaflet-container {
   font-family: var(--font-geist-sans), Arial, sans-serif;
-  background: #e2e8f0;
+  background: #b7ccd2;
 }
 .pos-marker {
   display: flex;
@@ -78,3 +83,40 @@ body {
   body { background: #fff !important; }
   section, .card-break { break-inside: avoid-page; }
 }
+
+/* admin dashboard map pins */
+.admin-pin { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3)); }
+.admin-pin.pin-approx { opacity: 0.55; }
+.pin-selected { filter: drop-shadow(0 0 6px rgba(37, 99, 235, 0.8)); }
+
+/* command-center panel scrollbars — subtle but visible */
+@media (min-width: 1024px) {
+  .overscroll-contain::-webkit-scrollbar,
+  .lg\:overflow-y-auto::-webkit-scrollbar {
+    width: 8px;
+  }
+  .overscroll-contain::-webkit-scrollbar-thumb,
+  .lg\:overflow-y-auto::-webkit-scrollbar-thumb {
+    background: rgb(203 213 225 / 0.7);
+    border-radius: 4px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  .overscroll-contain::-webkit-scrollbar-thumb:hover,
+  .lg\:overflow-y-auto::-webkit-scrollbar-thumb:hover {
+    background: rgb(148 163 184 / 0.9);
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  .overscroll-contain,
+  .lg\:overflow-y-auto {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(203 213 225 / 0.8) transparent;
+  }
+}
+
+/* muted operational basemap — tiles recede, markers dominate */
+.ops-muted-tiles {
+  filter: grayscale(0.55) saturate(0.65) brightness(1.04) contrast(0.92);
+}
+

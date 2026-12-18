@@ -6,6 +6,7 @@ import { User } from "@/lib/models";
 import { requireAdmin } from "@/auth";
 import { serializeUser } from "@/lib/serialize";
 import { purgeOrphanFiles } from "@/lib/files";
+import { withTelemetry } from "@/lib/api-telemetry";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -26,7 +27,7 @@ const patchSchema = z
   .refine((d) => Object.keys(d).length > 0, { message: "Nothing to update" });
 
 /** PATCH /api/accounts/[id] — admin: edit, reset password, activate/deactivate */
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_handler(req: Request, ctx: Ctx) {
   const admin = await requireAdmin();
   if (!admin) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const { id } = await ctx.params;
@@ -83,7 +84,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
 }
 
 /** DELETE /api/accounts/[id] — admin: permanently remove a TL account */
-export async function DELETE(_req: Request, ctx: Ctx) {
+async function DELETE_handler(_req: Request, ctx: Ctx) {
   const admin = await requireAdmin();
   if (!admin) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const { id } = await ctx.params;
@@ -99,3 +100,6 @@ export async function DELETE(_req: Request, ctx: Ctx) {
   await purgeOrphanFiles(id);
   return NextResponse.json({ ok: true });
 }
+
+export const PATCH = withTelemetry("/api/accounts/[id]", PATCH_handler);
+export const DELETE = withTelemetry("/api/accounts/[id]", DELETE_handler);
