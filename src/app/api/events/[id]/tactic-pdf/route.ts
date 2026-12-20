@@ -4,7 +4,7 @@ import { Event } from "@/lib/models";
 import { serializeEvent } from "@/lib/serialize";
 import { requireUser } from "@/auth";
 import { renderToBuffer } from "@react-pdf/renderer";
-import { pdfCacheKey, renderPdfCached } from "@/lib/pdf-cache";
+import { pdfCacheKey, renderPdfCached, PdfOverloadError } from "@/lib/pdf-cache";
 import { TacticPdf } from "@/lib/tactic-pdf";
 import { withTelemetry } from "@/lib/api-telemetry";
 
@@ -35,7 +35,15 @@ async function GET_handler(req: Request, ctx: { params: Promise<{ id: string }> 
   }
 
   const pdfInput = { event: serializeEvent(event), onlyDate: date || undefined, dayNum: dayNum || undefined };
-  const buf = await renderPdfCached(pdfCacheKey("tactic", pdfInput), () => renderToBuffer(TacticPdf(pdfInput)));
+  let buf: Buffer;
+  try {
+    buf = await renderPdfCached(pdfCacheKey("tactic", pdfInput), () => renderToBuffer(TacticPdf(pdfInput)));
+  } catch (err) {
+    if (err instanceof PdfOverloadError) {
+      return new Response("PDF export is busy — please retry in a few seconds.", { status: 503, headers: { "Retry-After": "5" } });
+    }
+    throw err;
+  }
   const base = String(event.name || "tactic").replace(/[^\w\- ]+/g, "").trim() || "tactic";
   const fname = `${base}${date ? `-${dayNum ? `DAY-${dayNum}` : date}` : ""}-tactic.pdf`;
   return new Response(new Uint8Array(buf), {

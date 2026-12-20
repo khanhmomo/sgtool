@@ -35,6 +35,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           acronym: user.acronym,
           role: user.role || "team_leader",
           mustChangePassword: !!user.mustChangePassword,
+          passwordVersion: Number(user.passwordVersion || 0),
         };
       },
     }),
@@ -55,17 +56,23 @@ export async function requireUser() {
   const rec = await traceStage("auth", "account validity", () =>
     resolveAuthRecord(session.user!.id!, async (id) => {
       await connectDB();
-      const u = await User.findById(id).select("role active acronym mustChangePassword").lean();
+      const u = await User.findById(id).select("role active acronym mustChangePassword passwordVersion").lean();
       if (!u) return null;
       return {
         active: u.active !== false,
         role: u.role === "admin" ? "admin" : "team_leader",
         acronym: u.acronym || "",
         mustChangePassword: !!u.mustChangePassword,
+        passwordVersion: Number((u as { passwordVersion?: number }).passwordVersion || 0),
       };
     })
   );
   if (!rec.active) return null;
+  // Password rotation/reset invalidates previously issued tokens: the JWT
+  // carries the password version captured at login; any mismatch means the
+  // credential this session was established with no longer exists.
+  const tokenPwv = Number((session.user as { pwv?: number }).pwv ?? 0);
+  if (tokenPwv !== Number((rec as { passwordVersion?: number }).passwordVersion ?? 0)) return null;
   return {
     id: session.user.id,
     name: session.user.name || "",

@@ -224,7 +224,9 @@ export async function getMonitoringData(rangeKey: string) {
   };
   const errorCount = { errors: { $sum: "$errorCount" } };
 
-  const matchWindow = { ...envFilter, kind: "api", minute: { $gte: minuteOf(since) } };
+  // Upload stage rows ride along in this pipeline: every endpoint/total facet
+  // filters keys by ^/ so only the uploads facet ever sees upload: keys (IA-10).
+  const matchWindow = { ...envFilter, kind: { $in: ["api", "stage"] }, minute: { $gte: minuteOf(since) } };
   const midpoint = new Date(sinceMs + span / 2);
   const apiAggregatePromise = TelemetryMinute.aggregate([
     { $match: matchWindow },

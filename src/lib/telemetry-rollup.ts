@@ -1,41 +1,44 @@
 /**
  * Minute-bucket telemetry rollups — the bounded monitoring aggregation source.
  *
- * Why this exists: computing dashboard statistics by scanning raw request
- * samples costs linearly in telemetry volume. At hundreds of thousands of rows
- * per day that scan starves the database of CPU and inflates unrelated traffic.
- * Rollups invert the cost: exact counters and mergeable latency histograms are
- * incremented once per request at flush time, so the dashboard scans a number
- * of tiny documents proportional to minutes × route cardinality — never to
- * request volume.
- *
- * Correctness model:
+ * Correctness model (IA-03 redesign — single-writer serialized reconciliation):
  *  - Raw telemetry rows are the durable source of truth inside their retention
- *    window. They are written first with majority write concern; rollup
- *    increments are derivative and are written only after that raw write is
- *    acknowledged. A crash in between therefore loses at most the derivative
- *    increment, which reconciliation can rebuild — it cannot create a rollup
- *    count for a row that was never persisted.
- *  - Counts, sums, maxima, status distributions and histogram bin counts are
- *    exact for durably persisted raw rows once write-time increments or a
- *    later reconciliation pass complete. Telemetry accepted only in memory
- *    before a process crash or database outage is measurement loss, not
- *    corruption; this design does not falsely claim durability for it.
- *  - Write/reconcile epochs are allocated through one atomic database counter
- *    shared by all instances. Epoch fencing makes absolute reconciliation
- *    commute with concurrent increments: older writes can be superseded by a
- *    scan that provably includes them, while newer writes are never overwritten
- *    by a stale reconciliation pass. Repeated and concurrent passes converge
- *    instead of double-counting.
+ *    window. They are the ONLY thing the request flush path persists.
+ *  - Minute rollups are written exclusively by reconciliation passes, using
+ *    absolute-value replacement derived from raw scans. There is no write-time
+ *    increment path at all: with exactly one logical writer role recomputing
+ *    absolute truth, no flush/crash/retry/instance-thaw interleaving can
+ *    double-count a durable row, and no derivative write can exist for a row
+ *    that was never persisted.
+ *  - Freshness: each scheduled pass reconciles (a) every closed minute behind
+ *    the durable cursor it has not covered yet, (b) the trailing hot window —
+ *    the two newest closed minutes plus the currently-open minute — on every
+ *    tick, so dashboard data trails reality by roughly one cron interval, and
+ *    (c) any minute for which late-arriving durable rows are detected
+ *    (straggler repair via the writtenAt insert timestamp).
+ *  - Recovery: the durable cursor persists the newest fully-covered minute, so
+ *    scheduler jitter, missed invocations and process restarts only delay
+ *    coverage, never skip it. Late durable rows for minutes the cursor already
+ *    passed create repair work through the straggler scan rather than being
+ *    silently lost; cursor advancement never hides unreconciled rows.
+ *  - Reconciler-vs-reconciler convergence: passes allocate a monotonic epoch
+ *    before scanning and write through epoch fences, so even overlapping
+ *    passes (expired lease while a slow holder is still running) converge to
+ *    the newer scan instead of regressing to stale data.
+ *  - Retention safety: minutes at or beyond the raw-retention floor — anchored
+ *    to real wall-clock time with a conservative margin for TTL granularity —
+ *    are never rewritten or zeroed. Rollup history survives raw expiration
+ *    intact; a minute whose completeness cannot be established keeps its
+ *    existing derivative values.
+ *  - Exactness claim, precisely: counts/sums/maxima/status distributions and
+ *    histogram bin counts converge exactly to the set of durably persisted
+ *    raw rows once the covering reconciliation pass completes. Telemetry
+ *    accepted only in memory before a process crash or database outage is
+ *    measurement loss, not corruption, and is never claimed durable.
  *  - Percentiles are interpolated within histogram bins — approximate and
  *    labeled as such; they are never averages of other percentiles.
- *  - Delayed telemetry rows are absorbed automatically: increments are keyed
- *    by the row's own minute, and reconciliation trailing windows re-derive
- *    any minute that late rows landed in.
  */
 
-// Fixed upper edges (ms). Slot i counts values in (edge[i-1], edge[i]];
-// the final slot is the overflow bin above the last edge.
 export const LATENCY_BIN_EDGES = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000];
 export const HIST_SLOTS = LATENCY_BIN_EDGES.length + 1;
 
@@ -74,7 +77,7 @@ export function minuteOf(d: Date | number): Date {
   return new Date(Math.floor(ms / 60000) * 60000);
 }
 
-/** Stored histogram shape: object keys h0..h12 (see writeMinuteIncrements). */
+/** Stored histogram shape: object keys h0..h12 (positional array paths cannot upsert-increment). */
 export function histObject(hist: number[]): Record<string, number> {
   const obj: Record<string, number> = {};
   hist.forEach((n, i) => {
@@ -98,7 +101,7 @@ export function histArray(stored: unknown): number[] {
 
 export interface RollupKey {
   minute: number; // epoch ms of minute start
-  kind: "api" | "db";
+  kind: "api" | "db" | "stage";
   key: string;
   method: string;
   category: string;
@@ -106,7 +109,7 @@ export interface RollupKey {
 
 export interface MinuteIncrement {
   minute: Date;
-  kind: "api" | "db";
+  kind: "api" | "db" | "stage";
   key: string;
   method: string;
   category: string;
@@ -134,14 +137,14 @@ interface RollupRowLike {
   status?: number;
   durMs: number;
   ok?: boolean;
-  kind: "api" | "db";
+  kind: "api" | "db" | "stage";
   bytes?: number;
   category?: string;
   reqId?: string;
   spans?: { kind: string; name: string; startOffsetMs: number; durMs: number; error?: boolean }[];
 }
 
-function emptyInc(minute: Date, kind: "api" | "db", key: string, method: string, category: string): MinuteIncrement {
+function emptyInc(minute: Date, kind: "api" | "db" | "stage", key: string, method: string, category: string): MinuteIncrement {
   return {
     minute, kind, key, method, category,
     count: 0, errorCount: 0, clientErrors: 0, s2xx: 0, s3xx: 0, s4xx: 0, s5xx: 0,
@@ -171,7 +174,7 @@ export function classifyRoute(route: string): string {
  */
 export function computeMinuteIncrements(rows: RollupRowLike[]): MinuteIncrement[] {
   const acc = new Map<string, MinuteIncrement>();
-  const get = (minute: Date, kind: "api" | "db", key: string, method: string, category: string) => {
+  const get = (minute: Date, kind: "api" | "db" | "stage", key: string, method: string, category: string) => {
     const id = `${minute.getTime()}|${kind}|${key}|${method}|${category}`;
     let inc = acc.get(id);
     if (!inc) {
@@ -189,7 +192,16 @@ export function computeMinuteIncrements(rows: RollupRowLike[]): MinuteIncrement[
   };
 
   for (const row of rows) {
-    if (row.kind === "api") {
+    if (row.kind === "stage") {
+      // Sub-operation stage metrics (e.g. the storage write inside an upload
+      // request): preserved as independent timing data under their own kind so
+      // logical request totals count exactly one row per request (IA-10).
+      const minute = minuteOf(row.ts);
+      const sInc = get(minute, "stage" as never, row.route, row.method || "", row.category || "");
+      bump(sInc, row.durMs, row.ts);
+      if (row.ok === false) sInc.opFail += 1;
+      sInc.bytes += row.bytes || 0;
+    } else if (row.kind === "api") {
       const minute = minuteOf(row.ts);
       const category = row.category || classifyRoute(row.route);
       const inc = get(minute, "api", row.route, row.method || "", category);
@@ -349,64 +361,6 @@ async function applyMinuteOps(
   }
 }
 
-/**
- * Apply increment batches with atomic upsert semantics. Concurrent writer
- * epochs are allowed to merge normally; only an increment older than an
- * already-completed reconciliation of the same rollup key is ignored. That
- * fence is what prevents a stale in-flight write from double-counting a row
- * after reconciliation has replaced the minute with absolute raw truth.
- */
-export async function writeMinuteIncrements(
-  incs: MinuteIncrement[],
-  env: string,
-  { epoch }: { epoch?: number } = {}
-): Promise<number> {
-  if (!incs.length) return 0;
-  const writeEpoch = epoch ?? await nextTelemetryEpoch(env);
-  const { TelemetryMinute } = await import("./models");
-  const ops = incs.map((inc) => {
-    // Histogram slots are stored as object keys (hist.h0..h12), never as an
-    // array: MongoDB cannot $inc a positional array path on upsert — it would
-    // create a object-with-numeric-keys corruption — while object paths
-    // increment atomically on both insert and update. Slots merge by addition
-    // exactly like array bins; consumers convert back to arrays in JS.
-    const histInc: Record<string, number> = {};
-    inc.hist.forEach((n, i) => {
-      if (n) histInc[`hist.h${i}`] = n;
-    });
-    const update: Record<string, unknown> = {
-      $inc: {
-        count: inc.count, errorCount: inc.errorCount, clientErrors: inc.clientErrors,
-        s2xx: inc.s2xx, s3xx: inc.s3xx, s4xx: inc.s4xx, s5xx: inc.s5xx,
-        opFail: inc.opFail, slowCount: inc.slowCount,
-        sumMs: Math.round(inc.sumMs * 100) / 100, bytes: inc.bytes,
-        ...histInc,
-      },
-      $max: { maxMs: inc.maxMs, lastTs: inc.lastTs, writerEpoch: writeEpoch },
-      $setOnInsert: { reconciledEpoch: 0 },
-    };
-    if (inc.first5xxTs) update.$min = { first5xxTs: inc.first5xxTs };
-    if ((inc as { rawIncomplete?: boolean }).rawIncomplete) {
-      update.$set = { ...(update.$set as Record<string, unknown> | undefined), rawIncomplete: true };
-    }
-    return {
-      updateOne: {
-        filter: {
-          env, minute: inc.minute, kind: inc.kind, key: inc.key, method: inc.method, category: inc.category,
-          $or: [
-            { reconciledEpoch: { $lt: writeEpoch } },
-            { reconciledEpoch: { $exists: false } },
-          ],
-        },
-        update,
-        upsert: true,
-      },
-    };
-  });
-  await applyMinuteOps(TelemetryMinute as never, ops, writeEpoch);
-  return ops.length;
-}
-
 function rollupIdentity(inc: Pick<MinuteIncrement, "minute" | "kind" | "key" | "method" | "category">): string {
   return [inc.minute.getTime(), inc.kind, inc.key, inc.method, inc.category].join("|");
 }
@@ -439,17 +393,30 @@ function absoluteUpdate(inc: MinuteIncrement, env: string, epoch: number, upsert
   };
 }
 
+// Minutes of safety margin beyond nominal raw retention. Must comfortably
+// exceed: the spread of expiration times inside one minute (rows expire by
+// their own ts), MongoDB TTL monitor granularity/lag, and clock skew. A
+// minute older than retention-minus-margin is NEVER destructively rewritten:
+// its raw rows may have partially expired, so completeness is unprovable and
+// existing derivative history must be preserved exactly as it is (IA-04).
+export const RETENTION_SAFETY_MARGIN_MINUTES = 10;
+
 /**
- * Raw-row source-of-truth retention in minutes, with the two-minute safety
- * margin for TTL granularity and scheduler jitter. Rollups older than this
- * must already be derivative history, never a target for destructive
- * reconstruction from expired raw rows.
+ * Raw-row source-of-truth retention in minutes, minus the safety margin.
+ * This is a duration only — callers must anchor it to REAL wall-clock time,
+ * never to a backfill-shifted or requested historical window.
  */
 export function rawRetentionWindowMinutes(): number {
   return Math.max(
     3,
-    (Number(process.env.TELEMETRY_REQUESTS_RETENTION_DAYS ?? "2") || 2) * 24 * 60 - 2
+    (Number(process.env.TELEMETRY_REQUESTS_RETENTION_DAYS ?? "2") || 2) * 24 * 60 - RETENTION_SAFETY_MARGIN_MINUTES
   );
+}
+
+/** Oldest minute that may be destructively recomputed, anchored to the real
+    wall clock. Minutes below this floor are derivative-only history. */
+export function rawRetentionFloorMs(realNow: number = Date.now()): number {
+  return minuteOf(realNow).getTime() - rawRetentionWindowMinutes() * 60000;
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -462,20 +429,31 @@ const minuteSelect = { spans: 1, ts: 1, route: 1, method: 1, status: 1, durMs: 1
  * absolute replacement. Returns the number of raw rows scanned. Idempotent
  * and convergent under repetition/concurrency — see the design header.
  */
+// reconcileOneMinute outcomes: >= 0 raw rows scanned; -1 legacy-incomplete minute
+// skipped; -2 minute below the retention floor — destructive recomputation refused.
+export const RECONCILE_SKIPPED_INCOMPLETE = -1;
+export const RECONCILE_REFUSED_FLOOR = -2;
+
 async function reconcileOneMinute(
   env: string,
   m: number,
   epoch: number,
   TelemetryMinute: MinuteModels,
-  TelemetryRequest: MinuteModels
+  TelemetryRequest: MinuteModels,
+  floorMs?: number
 ): Promise<number> {
+  // Defense in depth: even if a caller mis-computes its range, a minute at or
+  // beyond the raw-retention floor is never rewritten. Its raw rows may have
+  // partially expired, so a scan cannot establish completeness — the existing
+  // derivative values are the best truth available and are preserved (IA-04).
+  if (floorMs !== undefined && m < floorMs) return RECONCILE_REFUSED_FLOOR;
   const mStart = new Date(m);
   const mEnd = new Date(m + 60000);
   // Legacy pre-release diagnostic sampling could make raw truth incomplete.
   // Those minutes are permanently marked measurement loss; do not replace
   // their write-time counters with a smaller sample-derived total.
   const capped = await TelemetryMinute.exists({ env, minute: mStart, rawIncomplete: true });
-  if (capped) return -1;
+  if (capped) return RECONCILE_SKIPPED_INCOMPLETE;
   const rows = (await TelemetryRequest.find({ env, ts: { $gte: mStart, $lt: mEnd } })
     .select(minuteSelect)
     .readConcern("majority")
@@ -520,78 +498,90 @@ async function reconcileOneMinute(
 export async function reconcileTelemetryMinutes(
   env: string,
   { lookbackMinutes = 120, now = Date.now() }: { lookbackMinutes?: number; now?: number } = {}
-): Promise<{ minutes: number; rows: number; skippedIncomplete?: number }> {
+): Promise<{ minutes: number; rows: number; skippedIncomplete?: number; skippedOutOfRange?: number }> {
   const { connectDB } = await import("./db");
   const { TelemetryRequest, TelemetryMinute } = await import("./models");
   await connectDB();
-  const rawRetentionMinutes = rawRetentionWindowMinutes();
-  const boundedLookback = Math.max(1, Math.min(lookbackMinutes, rawRetentionMinutes));
-  // The two newest minutes are never recomputed: rows for them may still be
-  // buffered in application memory. Two minutes is orders of magnitude beyond
-  // the normal post-response flush delay; delayed durable rows are picked up
-  // once their minute is closed.
+  const boundedLookback = Math.max(1, lookbackMinutes);
+  // The two newest minutes are excluded here: they are covered continuously
+  // by the scheduled durable pass; this variant exists for operator backfill
+  // and deterministic tests.
   const endMinute = new Date(minuteOf(now).getTime() - 2 * 60000);
-  const startMinute = new Date(endMinute.getTime() - boundedLookback * 60000);
-  // Allocate the fencing epoch BEFORE scanning. Raw inserts are acknowledged
-  // before their writer epoch is allocated, so any writer with an epoch lower
-  // than this value has a majority-visible raw row in the scans below. Writers
-  // with newer epochs protect their documents through writerEpoch and are left
-  // for the next pass rather than being overwritten by a stale scan.
+  const requestedStart = endMinute.getTime() - boundedLookback * 60000;
+  // IA-04: the destructive-recomputation floor is anchored to REAL wall-clock
+  // time — never to the caller-supplied historical `now`. A backfill chunk
+  // processing an old shifted window must not be able to rewrite minutes whose
+  // raw rows have already expired in real time.
+  const floorMs = rawRetentionFloorMs(Date.now());
+  const startMinute = Math.max(requestedStart, floorMs);
   const epoch = await nextTelemetryEpoch(env);
   let minutes = 0;
   let totalRows = 0;
   let skippedIncomplete = 0;
-  for (let m = startMinute.getTime(); m <= endMinute.getTime(); m += 60000) {
-    const scanned = await reconcileOneMinute(env, m, epoch, TelemetryMinute, TelemetryRequest);
-    if (scanned === -1) skippedIncomplete += 1;
+  let skippedOutOfRange = 0;
+  // Requested minutes below the floor are reported as unavailable, never zeroed.
+  if (requestedStart < floorMs) {
+    skippedOutOfRange += Math.max(0, Math.floor((Math.min(endMinute.getTime(), floorMs) - requestedStart) / 60000)) + 1;
+  }
+  for (let m = startMinute; m <= endMinute.getTime(); m += 60000) {
+    const scanned = await reconcileOneMinute(env, m, epoch, TelemetryMinute, TelemetryRequest, floorMs);
+    if (scanned === RECONCILE_SKIPPED_INCOMPLETE) skippedIncomplete += 1;
+    else if (scanned === RECONCILE_REFUSED_FLOOR) skippedOutOfRange += 1;
     else totalRows += scanned;
     minutes += 1;
   }
-  return { minutes, rows: totalRows, skippedIncomplete };
+  return { minutes, rows: totalRows, skippedIncomplete, skippedOutOfRange };
 }
 
 const RECONCILE_LEASE_MS = 120000;
-// A small unique token per process so lease ownership is diagnosable in the
-// state document; correctness never depends on it.
-const instanceToken = crypto.randomUUID();
+// Rows inserted within this trailing window are examined for straggler repair.
+// Overlapping windows across ticks make a scan crash self-healing on the next.
+const STRAGGLER_SCAN_WINDOW_MS = 6 * 60000;
+// Hot window: the minutes re-reconciled on every pass so dashboard data stays
+// within roughly one cron interval of reality. Covers the two newest closed
+// minutes (excluded from cursor advancement to avoid churn) plus the
+// currently-open minute.
+const HOT_WINDOW_MINUTES = 3;
 
 /**
- * Durable continuous reconciliation — the scheduled production path.
+ * Durable continuous reconciliation — the scheduled production path and the
+ * ONLY writer of minute rollups.
  *
- * Why this exists: a fixed trailing window anchored to wall-clock execution
- * time leaves unreconciled gaps whenever the scheduler is delayed, jittered
- * or miss-fired, and a minute-0-only gate can skip a whole hour. Instead the
- * newest fully-reconciled minute is persisted in MongoDB (`lastMinute`), so
- * every invocation simply resumes where the last one provably stopped:
- * jitter only changes when work happens, never whether it happens; missed or
- * crashed invocations are recovered by later ones; and minutes are covered
- * contiguously back to the raw-retention floor. Progress is persisted after
- * every minute, so an interrupted pass loses at most the minute it was in
- * the middle of — which the next pass re-does idempotently.
+ * Why this design is exact (IA-03): there is no write-time increment path.
+ * Every rollup value is produced here by absolute replacement from raw scans,
+ * so the flush/crash/retry interleavings that plagued the epoch-increment
+ * protocol cannot exist. Late durable rows — the one remaining hole — are
+ * detected through their `writtenAt` insert timestamp and repaired explicitly:
  *
- * Safety properties:
- *  - multi-instance: an atomic lease ensures only one instance reconciles at
- *    a time; a crashed holder is recovered when the lease expires. Even if
- *    two passes ever overlap (expired lease while the holder is still slow),
- *    epoch-fenced absolute writes converge rather than double-counting.
- *  - bounded: at most `maxMinutesPerPass` minutes per invocation, so catch-up
- *    after a long outage is spread across invocations instead of one giant
- *    scan; steady-state passes cover the one or two minutes that closed since
- *    the previous tick.
- *  - retention-safe: minutes older than the raw-retention floor are never
- *    rewritten, so rollup history survives raw-record expiration intact.
- *  - cheap when idle: the fast path is one small indexed read per cron tick.
+ *  - cursor coverage: minutes up to `now - 2min` are reconciled contiguously
+ *    and `lastMinute` advances only over minutes actually processed;
+ *  - hot window: the minutes between the cursor horizon and now (including
+ *    the open minute) are recomputed every pass, absorbing rows that flush
+ *    a few seconds after their response;
+ *  - straggler repair: rows inserted recently whose ts-minute lies at or
+ *    behind the cursor (e.g. written by a thawed instance) trigger
+ *    re-reconciliation of exactly those minutes, bounded by the retention
+ *    floor — cursor advancement never hides them.
+ *
+ * Multi-instance safety (IA-05): the lease is acquired with a unique token
+ * per acquisition; every progress write and the release are filtered by that
+ * token, so a stalled holder resuming after lease expiry can neither move the
+ * cursor backwards nor clear the fresh holder's lease. Overlapping absolute
+ * writes are epoch-fenced and converge to the newer scan.
  */
 export async function reconcileTelemetryDurable(
   env: string,
   { now = Date.now(), maxMinutesPerPass }: { now?: number; maxMinutesPerPass?: number } = {}
-): Promise<{ minutes: number; rows: number; skippedIncomplete: number; pendingMinutes: number; outcome: string }> {
+): Promise<{ minutes: number; rows: number; skippedIncomplete: number; pendingMinutes: number; outcome: string; stragglerMinutes?: number }> {
   const { connectDB } = await import("./db");
   const { TelemetryRequest, TelemetryMinute, TelemetryReconcileState } = await import("./models");
   await connectDB();
   const cap = Math.max(1, Math.min(500, maxMinutesPerPass ?? (Number(process.env.TELEMETRY_RECONCILE_MAX_MINUTES_PER_PASS ?? "30") || 30)));
   const endMs = minuteOf(now).getTime() - 2 * 60000;
-  const floorMs = minuteOf(endMs - rawRetentionWindowMinutes() * 60000).getTime();
+  // IA-04: the floor is anchored to REAL wall-clock time, not to `now` — tests
+  // and operator tooling may pass shifted windows, but destructive recomputation
+  // of minutes whose raw rows expired in real time is never allowed.
+  const floorMs = rawRetentionFloorMs(Date.now());
 
   // Ensure the state document exists (duplicate-key on concurrent creation is fine).
   let state = (await TelemetryReconcileState.findOne({ env }).lean()) as { lastMinute?: Date | null } | null;
@@ -601,48 +591,103 @@ export async function reconcileTelemetryDurable(
   }
   const lastMs = state?.lastMinute ? new Date(state.lastMinute).getTime() : null;
   const startMs = lastMs === null ? floorMs : Math.max(lastMs + 60000, floorMs);
-  if (startMs > endMs) {
-    return { minutes: 0, rows: 0, skippedIncomplete: 0, pendingMinutes: 0, outcome: "caught-up" };
-  }
 
-  // Acquire the lease atomically. Only a pass whose filter matched the expired/
-  // absent lease proceeds; everyone else skips this tick — the work is
-  // idempotent, so skipping is always safe.
+  // Acquire the lease atomically with a UNIQUE TOKEN PER ACQUISITION. Every
+  // later state write is filtered by this token: a stalled holder resuming
+  // after the lease expired and was re-acquired cannot overwrite the fresh
+  // holder's progress or release their lease (IA-05).
   const nowDate = new Date(now);
+  const leaseToken = crypto.randomUUID();
   const leaseUntil = new Date(now + RECONCILE_LEASE_MS);
   const acquired = await TelemetryReconcileState.findOneAndUpdate(
     { env, $or: [{ leaseUntil: null }, { leaseUntil: { $lt: nowDate } }, { leaseUntil: { $exists: false } }] },
-    { $set: { leaseUntil, leaseOwner: instanceToken, updatedAt: nowDate } },
+    { $set: { leaseUntil, leaseOwner: leaseToken, updatedAt: nowDate } },
     { returnDocument: "after" }
   ).catch(() => null);
   if (!acquired) {
-    return { minutes: 0, rows: 0, skippedIncomplete: 0, pendingMinutes: Math.ceil((endMs - startMs) / 60000) + 1, outcome: "lease-held" };
+    const pending = startMs > endMs ? 0 : Math.ceil((endMs - startMs) / 60000) + 1;
+    return { minutes: 0, rows: 0, skippedIncomplete: 0, pendingMinutes: pending, outcome: startMs > endMs ? "caught-up" : "lease-held" };
   }
 
-  const passEndMs = Math.min(endMs, startMs + (cap - 1) * 60000);
+  /** Progress write guarded by the lease token. Returns false when the lease
+      was lost — the pass must stop rather than do untracked work. */
+  async function persistProgress(minuteMs: number): Promise<boolean> {
+    const res = await TelemetryReconcileState.updateOne(
+      { env, leaseOwner: leaseToken },
+      { $max: { lastMinute: new Date(minuteMs) }, $set: { updatedAt: new Date() } }
+    );
+    return res.matchedCount > 0 || res.modifiedCount > 0;
+  }
+
   let minutes = 0;
   let totalRows = 0;
   let skippedIncomplete = 0;
   let lastDoneMs = 0;
+  let stragglerMinutes = 0;
   try {
     const epoch = await nextTelemetryEpoch(env);
-    for (let m = startMs; m <= passEndMs; m += 60000) {
-      const scanned = await reconcileOneMinute(env, m, epoch, TelemetryMinute, TelemetryRequest);
-      if (scanned === -1) skippedIncomplete += 1;
-      else totalRows += scanned;
+
+    if (startMs <= endMs) {
+      const passEndMs = Math.min(endMs, startMs + (cap - 1) * 60000);
+      for (let m = startMs; m <= passEndMs; m += 60000) {
+        const scanned = await reconcileOneMinute(env, m, epoch, TelemetryMinute, TelemetryRequest, floorMs);
+        if (scanned === RECONCILE_SKIPPED_INCOMPLETE) skippedIncomplete += 1;
+        else if (scanned === RECONCILE_REFUSED_FLOOR) {
+          // Minute below the real-time floor: it is derivative-only history.
+          // Still advance the cursor past it — otherwise the pass would stall
+          // forever on minutes that can never be recomputed. Existing values
+          // are untouched.
+        } else totalRows += scanned;
+        minutes += 1;
+        lastDoneMs = m;
+        // Persist progress after every minute: an interruption resumes exactly
+        // after the newest fully-covered minute rather than restarting.
+        const ok = await persistProgress(m);
+        if (!ok) {
+          return { minutes, rows: totalRows, skippedIncomplete, pendingMinutes: Math.max(0, Math.floor((endMs - m) / 60000)), outcome: "lease-lost", stragglerMinutes };
+        }
+      }
+    }
+
+    // Hot window — recompute the newest minutes on every pass, including the
+    // currently-open one. Absolute replacement makes this self-correcting as
+    // rows flush; there is no increment to double-count.
+    const hotStartMs = endMs + 60000;
+    const currentOpenMs = minuteOf(now).getTime();
+    for (let m = hotStartMs; m <= currentOpenMs && m <= hotStartMs + (HOT_WINDOW_MINUTES - 1) * 60000; m += 60000) {
+      if (m < floorMs) continue;
+      const scanned = await reconcileOneMinute(env, m, epoch, TelemetryMinute, TelemetryRequest, floorMs);
+      if (scanned >= 0) totalRows += scanned;
       minutes += 1;
-      lastDoneMs = m;
-      // Persist progress after every minute: an interruption resumes exactly
-      // after the newest fully-reconciled minute rather than restarting.
-      await TelemetryReconcileState.updateOne(
-        { env },
-        { $set: { lastMinute: new Date(m), updatedAt: new Date() } }
-      );
+    }
+
+    // Straggler repair — rows inserted recently whose minute is already behind
+    // the cursor. Normal rows land within seconds of their minute; a hit here
+    // means a thawed/retried write, and its minute must be re-reconciled or the
+    // cursor would permanently hide the row.
+    const stragglerScanSince = new Date(now - STRAGGLER_SCAN_WINDOW_MS);
+    const cursorBoundary = new Date((lastDoneMs || (lastMs ?? 0) || 0) + 60000);
+    if (cursorBoundary.getTime() > floorMs) {
+      const strays = (await TelemetryRequest.find({
+        env,
+        writtenAt: { $gte: stragglerScanSince },
+        ts: { $gte: new Date(floorMs), $lt: cursorBoundary },
+      }).select({ ts: 1 }).lean()) as unknown as { ts: Date }[];
+      const strayMinutes = [...new Set(strays.map((r) => minuteOf(r.ts).getTime()))].sort();
+      for (const m of strayMinutes.slice(0, 20)) {
+        const scanned = await reconcileOneMinute(env, m, epoch, TelemetryMinute, TelemetryRequest, floorMs);
+        if (scanned >= 0) { totalRows += scanned; stragglerMinutes += 1; minutes += 1; }
+      }
     }
   } finally {
-    await TelemetryReconcileState.updateOne({ env }, { $set: { leaseUntil: null, leaseOwner: "" } }).catch(() => null);
+    // Release filtered by the token — a stalled holder must never clear the
+    // fresh holder's lease.
+    await TelemetryReconcileState.updateOne(
+      { env, leaseOwner: leaseToken },
+      { $set: { leaseUntil: null, leaseOwner: "" } }
+    ).catch(() => null);
   }
-  const pendingMinutes = lastDoneMs >= endMs ? 0 : Math.floor((endMs - lastDoneMs) / 60000);
-  return { minutes, rows: totalRows, skippedIncomplete, pendingMinutes, outcome: pendingMinutes ? "partial" : "reconciled" };
+  const pendingMinutes = lastDoneMs >= endMs ? 0 : Math.floor((endMs - (lastDoneMs || startMs - 60000)) / 60000);
+  const outcome = pendingMinutes ? "partial" : startMs > endMs && lastDoneMs === 0 ? "caught-up" : "reconciled";
+  return { minutes, rows: totalRows, skippedIncomplete, pendingMinutes, outcome, stragglerMinutes };
 }
-

@@ -90,7 +90,14 @@ export function wgs84ToGcj02(lat: number, lng: number): ParsedCoords {
 /** Extract lat/lng from a Google Maps (or generic geo) URL string. */
 export function extractCoords(url: string): ParsedCoords | null {
   if (!url) return null;
-  const s = decodeURIComponent(url.trim());
+  // Malformed percent-encoding (e.g. a pasted "%") makes decodeURIComponent
+  // throw URIError — a bad map link is invalid input, not a server error.
+  let s: string;
+  try {
+    s = decodeURIComponent(url.trim());
+  } catch {
+    return null;
+  }
 
   // geo: URIs are already WGS-84 — no GCJ-02 conversion
   const geo = s.match(/geo:(-?\d+\.\d+),\s*(-?\d+\.\d+)/);

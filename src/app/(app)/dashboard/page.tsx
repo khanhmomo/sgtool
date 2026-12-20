@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Plus, CalendarDays } from "lucide-react";
-import { auth } from "@/auth";
+import { requireUser } from "@/auth";
 import { redirect } from "next/navigation";
 import { connectDB } from "@/lib/db";
 import { Event } from "@/lib/models";
@@ -18,11 +18,11 @@ export default async function DashboardPage({
 }: {
   searchParams: Promise<Record<string, string>>;
 }) {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/login");
+  const user = await requireUser();
+  if (!user) redirect("/login");
 
   // ── Admin: global operations command center ──
-  if ((session.user as { role?: string }).role === "admin") {
+  if (user.role === "admin") {
     const sp = await searchParams;
     const filters: DashFilters = {
       range: sp.range || "7d",
@@ -38,13 +38,13 @@ export default async function DashboardPage({
   }
 
   // ── Team leader: personal dashboard ──
-  const acronym = (session.user as { acronym?: string }).acronym || "";
+  const acronym = user.acronym || "";
 
   await connectDB();
   // Cards only — project the few fields they render (see events/page.tsx)
   const CARD_FIELDS =
     "name type date endDate location country status ownerId ownerAcronym teamLeaders photographers shareSlug";
-  const events = (await Event.find({ $or: [{ ownerId: session.user.id }, { teamLeaders: session.user.id }] }).select(CARD_FIELDS).sort({ date: -1 }).lean()).map(
+  const events = (await Event.find({ $or: [{ ownerId: user.id }, { teamLeaders: user.id }] }).select(CARD_FIELDS).sort({ date: -1 }).lean()).map(
     (e) => serializeEvent(e)
   );
 
@@ -57,7 +57,7 @@ export default async function DashboardPage({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Dashboard</h1>
           <p className="text-sm text-slate-500">
-            Welcome back, {session.user.name} ({acronym})
+            Welcome back, {user.name} ({acronym})
           </p>
         </div>
         <Link href="/events/new">

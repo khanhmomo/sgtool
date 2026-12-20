@@ -72,9 +72,13 @@ Send GPX is a one-shot public submission workflow for outdoor events. After acro
 
 The public camera-check flow stores photos first, then validates them with Gemini synchronously enough for immediate photographer feedback. Fully clean submissions can auto-accept, clear failures can auto-deny with on-screen correction instructions, and ambiguous cases remain pending for TL review. TLs can accept, deny or revoke. A denial email is sent only when denying a submission that had previously been accepted; email failure does not roll back the review mutation.
 
+## Release tour
+
+The What's New tour is a release-announcement surface, not a product workflow: content lives in the centralized typed configuration `src/lib/release.ts` (version, slides, composition frames, tutorial destination) and is rendered by the release-agnostic `src/components/WhatsNewTour.tsx` through a portal inside the authenticated shell. Acknowledgement is version-keyed per account in `User.releaseAcks` via PATCH `/api/me`; the authoritative read rides the existing `(app)` layout user fetch, so no additional client request or flash is possible. It never renders on public surfaces or before forced-password remediation.
+
 ## Files and public sharing
 
-File uploads validate extension and content type together and store canonical safe MIME types. Hidden files are server-filtered from public event data. The share slug is a capability: enable/rotate/revoke are owner-only actions. Published tactic scopes and visible files are the only tactic/file content eligible for the public photographer page.
+File uploads validate extension and content type together, verify binary magic bytes (PDF/JPEG/PNG/WEBP/GIF) or XML text sanity (GPX/XML) against the declared type, and store canonical safe MIME types — a renamed executable or script is rejected even with an innocent filename. Hidden files are server-filtered from public event data. The share slug is a capability: enable/rotate/revoke are owner-only actions. Published tactic scopes and visible files are the only tactic/file content eligible for the public photographer page.
 
 ## Observability
 

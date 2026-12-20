@@ -2,11 +2,11 @@ import { randomBytes } from "crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /**
- * SG-17 telemetry persistence/reconciliation audit (isolated MongoDB).
+ * IA-03/IA-04 telemetry persistence/reconciliation audit (isolated MongoDB).
  *
- * These tests exercise the real ingestion flush and the real recompute path —
- * not only hand-seeded rollup documents. Enable with MONITORING_TEST_MONGODB_URI
- * pointed at a throwaway localhost database whose name contains "monitoring".
+ * Exercises the real ingestion flush and the real serialized reconciliation —
+ * not only hand-seeded rollup documents. The write path persists ONLY raw
+ * rows; every rollup value comes from reconciliation.
  */
 const baseUri = process.env.MONITORING_TEST_MONGODB_URI || "";
 const uri = (() => {
@@ -35,11 +35,13 @@ let TelemetryEpoch;
 let bufferRequest;
 let flushTelemetry;
 let telemetryEnv;
-let computeMinuteIncrements;
-let writeMinuteIncrements;
 let reconcileTelemetryMinutes;
-let nextTelemetryEpoch;
+let reconcileTelemetryDurable;
+let rawRetentionFloorMs;
 let connectDB;
+
+const MIN = 60000;
+const minuteFloor = (ms) => Math.floor(ms / MIN) * MIN;
 
 function rowsFor(route, minute, n, offsetMs = 0, overrides = {}) {
   return Array.from({ length: n }, (_, i) => ({
@@ -55,8 +57,8 @@ function rowsFor(route, minute, n, offsetMs = 0, overrides = {}) {
   }));
 }
 
-async function insertRaw(rows) {
-  await TelemetryRequest.collection.insertMany(rows.map((r) => ({ ...r, env: telemetryEnv })), {
+async function insertRaw(rows, writtenAt = new Date()) {
+  await TelemetryRequest.collection.insertMany(rows.map((r) => ({ ...r, env: telemetryEnv, writtenAt })), {
     ordered: false,
     writeConcern: { w: "majority" },
   });
@@ -67,7 +69,7 @@ async function rollupCount(route, minute) {
   return doc?.count || 0;
 }
 
-suite("SG-17 telemetry persistence and reconciliation (isolated MongoDB)", () => {
+suite("IA-03/04 telemetry persistence and reconciliation (isolated MongoDB)", () => {
   beforeAll(async () => {
     process.env.MONGODB_URI = uri;
     const mongooseModule = (await import("mongoose")).default;
@@ -75,7 +77,7 @@ suite("SG-17 telemetry persistence and reconciliation (isolated MongoDB)", () =>
     mongoose = mongooseModule;
     ({ TelemetryRequest, TelemetryMinute, TelemetryEpoch } = await import("./models"));
     ({ bufferRequest, flushTelemetry, TELEMETRY_ENV: telemetryEnv } = await import("./telemetry"));
-    ({ computeMinuteIncrements, writeMinuteIncrements, reconcileTelemetryMinutes, nextTelemetryEpoch } = await import("./telemetry-rollup"));
+    ({ reconcileTelemetryMinutes, reconcileTelemetryDurable, rawRetentionFloorMs } = await import("./telemetry-rollup"));
     ({ connectDB } = await import("./db"));
     await connectDB();
     await TelemetryEpoch.createIndexes();
@@ -86,119 +88,157 @@ suite("SG-17 telemetry persistence and reconciliation (isolated MongoDB)", () =>
     if (mongoose) await mongoose.disconnect();
   });
 
-  it("actual ingestion keeps more than 30 routine rows in one route-minute and reconciliation preserves exact counts", async () => {
-    const minute = new Date(Math.floor(Date.now() / 60000) * 60000 - 12 * 60000);
-    const route = "/api/sg17-cap-probe";
+  it("actual ingestion persists every one of 37 rows in a route-minute; reconciliation derives exact counters", async () => {
+    const minute = new Date(minuteFloor(Date.now()) - 12 * MIN);
+    const route = "/api/ia03-cap-probe";
     for (const row of rowsFor(route, minute, 37)) bufferRequest(row);
 
     const first = await flushTelemetry();
     expect(first.flushed).toBeGreaterThanOrEqual(37);
     expect(await TelemetryRequest.countDocuments({ env: telemetryEnv, route })).toBe(37);
-    expect(await rollupCount(route, minute)).toBe(37);
+    // the write path persists ONLY raw rows — no rollup exists before reconciliation
+    expect(await rollupCount(route, minute)).toBe(0);
 
-    // Duplicate flush attempts must coalesce rather than persist the batch twice.
+    // duplicate flush attempts coalesce rather than persisting the batch twice
     await Promise.all([flushTelemetry(), flushTelemetry()]);
     expect(await TelemetryRequest.countDocuments({ env: telemetryEnv, route })).toBe(37);
-    expect(await rollupCount(route, minute)).toBe(37);
 
-    const before = await TelemetryMinute.findOne({ env: telemetryEnv, key: route, minute }).lean();
-    const result = await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 20, now: Date.now() + 3 * 60000 });
+    const result = await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 20, now: Date.now() + 3 * MIN });
     expect(result.rows).toBeGreaterThanOrEqual(37);
     const after = await TelemetryMinute.findOne({ env: telemetryEnv, key: route, minute }).lean();
     expect(after.count).toBe(37);
-    expect(after.sumMs).toBe(before.sumMs);
+    expect(after.s2xx).toBe(37);
     expect(Object.values(after.hist || {}).reduce((a, b) => a + b, 0)).toBe(37);
     expect(after.rawIncomplete).not.toBe(true);
+    // repeated reconciliation is exactly idempotent
+    await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 20, now: Date.now() + 3 * MIN });
+    expect(await rollupCount(route, minute)).toBe(37);
   }, 30_000);
 
-  it("repairs a crash after raw persistence but before epoch/increment persistence", async () => {
-    const minute = new Date(Math.floor(Date.now() / 60000) * 60000 - 14 * 60000);
-    const route = "/api/sg17-crash-window-probe";
-    const rows = rowsFor(route, minute, 11);
-    await insertRaw(rows);
-    // Simulated crash point: no epoch allocated and no rollup increment written.
-    await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 20, now: Date.now() + 3 * 60000 });
-    expect(await rollupCount(route, minute)).toBe(11);
+  it("rows durable before a crash are counted by the next pass without any write-time increment", async () => {
+    const minute = new Date(minuteFloor(Date.now()) - 14 * MIN);
+    const route = "/api/ia03-crash-window";
+    // simulate exactly the crash window: raw rows durable, process dies before
+    // anything else could happen — there is nothing else in this design
+    await insertRaw(rowsFor(route, minute, 5));
 
-    // Second crash window for an independent batch: epoch existed but the
-    // increment never executed. The next pass still converges to raw truth.
-    const rows2 = rowsFor(route, minute, 7, 2000);
-    await insertRaw(rows2);
-    await nextTelemetryEpoch(telemetryEnv);
-    await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 20, now: Date.now() + 3 * 60000 });
-    expect(await rollupCount(route, minute)).toBe(18);
+    const r = await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 20, now: Date.now() + 3 * MIN });
+    expect(r.rows).toBeGreaterThanOrEqual(5);
+    expect(await rollupCount(route, minute)).toBe(5);
   }, 30_000);
 
-  it("fences stale in-flight increments deterministically during reconciliation and backfill overlap", async () => {
-    const minute = new Date(Math.floor(Date.now() / 60000) * 60000 - 16 * 60000);
-    const route = "/api/sg17-fencing-probe";
-    const rows = rowsFor(route, minute, 20);
-    await insertRaw(rows);
-    // The live writer allocated its epoch after durable raw persistence but its
-    // increment is delayed until after reconciliation — the crash/network stall
-    // window that previously double-counted or erased counts.
-    const staleEpoch = await nextTelemetryEpoch(telemetryEnv);
-    await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 22, now: Date.now() + 3 * 60000 });
-    expect(await rollupCount(route, minute)).toBe(20);
-    await writeMinuteIncrements(computeMinuteIncrements(rows), telemetryEnv, { epoch: staleEpoch });
-    expect(await rollupCount(route, minute)).toBe(20);
-
-    // A newer delayed batch is legitimate new telemetry: it must merge once,
-    // and a repeated reconciliation must preserve rather than erase it.
-    const delayed = rowsFor(route, minute, 6, 3000);
-    await insertRaw(delayed);
-    const newerEpoch = await nextTelemetryEpoch(telemetryEnv);
-    await writeMinuteIncrements(computeMinuteIncrements(delayed), telemetryEnv, { epoch: newerEpoch });
-    expect(await rollupCount(route, minute)).toBe(26);
-    await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 22, now: Date.now() + 3 * 60000 });
-    expect(await rollupCount(route, minute)).toBe(26);
-  }, 30_000);
-
-  it("concurrent independent writers, repeated reconciliation and retry of reconciliation converge without double-counting", async () => {
-    const minute = new Date(Math.floor(Date.now() / 60000) * 60000 - 18 * 60000);
-    const route = "/api/sg17-independent-writer-probe";
-    const a = rowsFor(route, minute, 10);
-    const b = rowsFor(route, minute, 15, 2000);
-    await insertRaw([...a, ...b]);
-    const [ea, eb] = await Promise.all([nextTelemetryEpoch(telemetryEnv), nextTelemetryEpoch(telemetryEnv)]);
-    expect(ea).not.toBe(eb);
+  it("interrupted and concurrent reconciliation passes converge precisely", async () => {
+    const minute = new Date(minuteFloor(Date.now()) - 16 * MIN);
+    const route = "/api/ia03-converge";
+    await insertRaw(rowsFor(route, minute, 23));
+    // simultaneous passes + repetitions — exact convergence, never double
     await Promise.all([
-      writeMinuteIncrements(computeMinuteIncrements(a), telemetryEnv, { epoch: ea }),
-      writeMinuteIncrements(computeMinuteIncrements(b), telemetryEnv, { epoch: eb }),
-      reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 24, now: Date.now() + 3 * 60000 }),
+      reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 25, now: Date.now() + 3 * MIN }),
+      reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 25, now: Date.now() + 3 * MIN }),
+      reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 25, now: Date.now() + 3 * MIN }),
     ]);
-    // Depending on epoch ordering the first pass may defer to newer writer
-    // evidence; a following pass is the required recovery point and must be exact.
+    expect(await rollupCount(route, minute)).toBe(23);
+    await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 25, now: Date.now() + 3 * MIN });
+    expect(await rollupCount(route, minute)).toBe(23);
+    expect(await TelemetryRequest.countDocuments({ env: telemetryEnv, route })).toBe(23);
+  }, 30_000);
+
+  it("error and slow-request storms persist every diagnostic row and classify statuses exactly", async () => {
+    const minute = new Date(minuteFloor(Date.now()) - 18 * MIN);
+    const route = "/api/ia03-storm";
+    const rows = [
+      ...rowsFor(route, minute, 20, 0, { status: 500, ok: false, durMs: 900 }),
+      ...rowsFor(route, minute, 15, 400, { status: 422, durMs: 45 }),
+      ...rowsFor(route, minute, 10, 900, { status: 200, durMs: 6000 }),
+    ];
+    await insertRaw(rows);
+    await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 25, now: Date.now() + 3 * MIN });
+    const doc = await TelemetryMinute.findOne({ env: telemetryEnv, key: route, minute }).lean();
+    expect(doc.count).toBe(45);
+    expect(doc.s5xx).toBe(20);
+    expect(doc.errorCount).toBe(20);
+    expect(doc.s4xx).toBe(15);
+    expect(doc.clientErrors).toBe(15);
+    expect(doc.s2xx).toBe(10);
+    expect(doc.maxMs).toBe(6000);
+    expect(Object.values(doc.hist || {}).reduce((a, b) => a + b, 0)).toBe(45);
+  }, 30_000);
+
+  it("backfill overlapping live ingestion converges exactly for the shared minutes", async () => {
+    const now = Date.now();
+    const minute = new Date(minuteFloor(now) - 10 * MIN);
+    const route = "/api/ia03-backfill-overlap";
+    await insertRaw(rowsFor(route, minute, 8));
+    // interleave: backfill-style pass and live-style durable pass concurrently
     await Promise.all([
-      reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 24, now: Date.now() + 3 * 60000 }),
-      reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 24, now: Date.now() + 3 * 60000 }),
+      reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 15, now: now + 3 * MIN }),
+      reconcileTelemetryDurable(telemetryEnv, { now }),
     ]);
-    expect(await rollupCount(route, minute)).toBe(25);
-    const doc = await TelemetryMinute.findOne({ env: telemetryEnv, key: route, minute }).lean();
-    expect(Object.values(doc.hist || {}).reduce((x, y) => x + y, 0)).toBe(25);
+    expect(await rollupCount(route, minute)).toBe(8);
+    // more live rows arrive for a hot minute while another backfill chunk runs
+    const hotMinute = new Date(minuteFloor(now));
+    await insertRaw(rowsFor(route, hotMinute, 4));
+    await Promise.all([
+      reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 15, now: now + 3 * MIN }),
+      reconcileTelemetryDurable(telemetryEnv, { now: now + 1000 }),
+    ]);
+    expect(await rollupCount(route, hotMinute)).toBe(4);
+    expect(await rollupCount(route, minute)).toBe(8);
   }, 30_000);
 
-  it("keeps every row during error and slow-request storms instead of dropping diagnostic truth", async () => {
-    const minute = new Date(Math.floor(Date.now() / 60000) * 60000 - 20 * 60000);
-    const route = "/api/sg17-error-storm-probe";
-    const storm = rowsFor(route, minute, 80, 0, { status: 500, ok: false, durMs: 1800 });
-    for (const row of storm) bufferRequest(row);
-    await flushTelemetry();
-    expect(await TelemetryRequest.countDocuments({ env: telemetryEnv, route })).toBe(80);
-    const doc = await TelemetryMinute.findOne({ env: telemetryEnv, key: route, minute }).lean();
-    expect(doc.count).toBe(80);
-    expect(doc.s5xx).toBe(80);
-    expect(doc.errorCount).toBe(80);
+  it("IA-04: fixed-window reconciliation refuses minutes beyond the real-time retention floor", async () => {
+    const now = Date.now();
+    const floor = rawRetentionFloorMs(now);
+    const oldMinute = new Date(minuteFloor(floor - 90 * MIN));
+    const route = "/api/ia04-backfill-floor";
+    // derivative-only history with no surviving raw rows
+    await TelemetryMinute.create({
+      env: telemetryEnv, minute: oldMinute, kind: "api", key: route, method: "GET",
+      category: "team-leader", count: 100, s2xx: 100, sumMs: 4200, maxMs: 90, hist: { h3: 100 },
+    });
+    // a backfill invocation spanning the expired minute with a shifted historical now —
+    // exactly what the old chunk loop did — must not rewrite or zero it
+    const res = await reconcileTelemetryMinutes(telemetryEnv, {
+      lookbackMinutes: 120,
+      now: oldMinute.getTime() + 62 * MIN, // shifted historical window covering oldMinute
+    });
+    expect(res.skippedOutOfRange).toBeGreaterThan(0);
+    const doc = await TelemetryMinute.findOne({ env: telemetryEnv, key: route, minute: oldMinute }).lean();
+    expect(doc.count).toBe(100);
+    expect(doc.sumMs).toBe(4200);
+    // oversized lookback at the real current time must also clamp at the floor
+    const res2 = await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 10000, now: now + 3 * MIN });
+    expect(res2.skippedOutOfRange).toBeGreaterThan(0);
+    const doc2 = await TelemetryMinute.findOne({ env: telemetryEnv, key: route, minute: oldMinute }).lean();
+    expect(doc2.count).toBe(100);
   }, 30_000);
 
-  it("has the required reconciliation index and keeps rollup retention beyond raw retention", async () => {
-    const requestIndexes = TelemetryRequest.schema.indexes().map(([fields, options]) => ({ fields, options }));
-    expect(requestIndexes.some((x) => x.fields.env === 1 && x.fields.ts === 1 && !x.options.expireAfterSeconds)).toBe(true);
-    const requestTtl = requestIndexes.find((x) => x.fields.ts === 1 && x.options.expireAfterSeconds)?.options.expireAfterSeconds;
-    const minuteIndexes = TelemetryMinute.schema.indexes().map(([fields, options]) => ({ fields, options }));
-    const minuteTtl = minuteIndexes.find((x) => x.fields.minute === 1 && x.options.expireAfterSeconds)?.options.expireAfterSeconds;
-    expect(requestTtl).toBeTruthy();
-    expect(minuteTtl).toBeTruthy();
-    expect(minuteTtl).toBeGreaterThan(requestTtl);
-  });
+  it("photographer and team-leader traffic classify into separate rollup identities", async () => {
+    const minute = new Date(minuteFloor(Date.now()) - 20 * MIN);
+    const pubRoute = "/api/public/spot-log/[slug]";
+    const tlRoute = "/api/events/[id]";
+    await insertRaw([
+      ...rowsFor(pubRoute, minute, 7),
+      ...rowsFor(tlRoute, minute, 5),
+    ]);
+    await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 25, now: Date.now() + 3 * MIN });
+    const pub = await TelemetryMinute.findOne({ env: telemetryEnv, key: pubRoute, minute }).lean();
+    const tl = await TelemetryMinute.findOne({ env: telemetryEnv, key: tlRoute, minute }).lean();
+    expect(pub.count).toBe(7);
+    expect(pub.category).toBe("photographer");
+    expect(tl.count).toBe(5);
+    expect(tl.category).toBe("team-leader");
+  }, 30_000);
+
+  it("keeps the required reconciliation index and rollup retention beyond raw retention", async () => {
+    const indexes = await TelemetryMinute.collection.indexes();
+    const identity = indexes.find((ix) =>
+      ix.unique && ix.key && ix.key.env === 1 && ix.key.minute === 1 && ix.key.key === 1
+    );
+    expect(identity).toBeTruthy();
+    const ttl = indexes.find((ix) => ix.expireAfterSeconds !== undefined && ix.key.minute === 1);
+    expect(ttl).toBeTruthy();
+    // minute retention (default 30d) must far exceed raw retention (default 2d)
+    expect(ttl.expireAfterSeconds).toBeGreaterThan(2 * 86400);
+  }, 30_000);
 });

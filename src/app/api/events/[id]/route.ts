@@ -79,6 +79,31 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  }
+  // Validate mixed generic inputs BEFORE any persistence (IA-06): update
+  // validation inside the protected writer only covers tactic scopes, so the
+  // plain fields need their own boundary here.
+  {
+    const STATUSES = new Set(["planning", "ready", "live", "completed", "archived"]);
+    const ARRAY_FIELDS = new Set(["hotels", "transport", "schedule", "contacts", "photographers", "positions", "preSpots", "tactic", "tacticDays", "documents", "checklist", "teamLeaders", "hyrox"]);
+    const STRING_FIELDS = new Set(["name", "type", "location", "country", "organizer", "website", "notes", "briefing"]);
+    let invalid: string | null = null;
+    if (body.status !== undefined && (typeof body.status !== "string" || !STATUSES.has(body.status))) invalid = "status must be a valid lifecycle state.";
+    if (!invalid) for (const k of ["date", "endDate"]) {
+      if (body[k] !== undefined && (typeof body[k] !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(body[k] as string))) { invalid = `${k} must be YYYY-MM-DD.`; break; }
+    }
+    if (!invalid) for (const k of ARRAY_FIELDS) {
+      if (body[k] !== undefined && !Array.isArray(body[k])) { invalid = `${k} must be an array.`; break; }
+    }
+    if (!invalid) for (const k of STRING_FIELDS) {
+      if (body[k] !== undefined && typeof body[k] !== "string") { invalid = `${k} must be a string.`; break; }
+    }
+    if (!invalid && typeof body.name === "string" && body.name.length > 200) invalid = "name is too long.";
+    if (!invalid && typeof body.notes === "string" && body.notes.length > 100_000) invalid = "notes is too long.";
+    if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
+  }
 
   // Course geometry is normally omitted from workspace PATCH responses; an
   // actual course mutation remains full so the editing client receives the
@@ -177,7 +202,10 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
   if (statusChange && !wantsResume) {
     // Any deliberate human status change enters Manual Override mode:
     // the engine keeps computing (conflict warnings stay live) but never
-    // writes over a human decision.
+    // writes over a human decision. The status itself is written ONLY here —
+    // never through the generic copy loop — so a stale autosave carrying the
+    // status it rendered cannot silently revert a concurrent transition.
+    set.status = body.status;
     set.statusMode = "manual";
     set.statusOverrideBy = user.id;
     set.statusOverrideByAcronym = user.acronym || "";
@@ -213,9 +241,9 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
   }
 
   for (const [k, v] of Object.entries(body)) {
-    // on resume-automatic the engine owns the status — a status value in the
-    // same PATCH is meaningless and must not be written
-    if (k === "status" && wantsResume) continue;
+    // status is written exclusively by the deliberate-override path above —
+    // never verbatim (IA-06)
+    if (k === "status") continue;
     if (PATCHABLE.has(k) && !skipKeys.has(k)) set[k] = v;
   }
 
@@ -224,7 +252,10 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
   if (hasProtectedWrite) {
     let write;
     try {
-      write = await applyProtectedTacticWrite({ eventId: id, user, body, extraSet: set });
+      write = await applyProtectedTacticWrite({
+        eventId: id, user, body, extraSet: set,
+        extraFilter: statusChange && !wantsResume ? { status: body.baseStatus } : undefined,
+      });
     } catch (e) {
       if (e instanceof TacticWriteInputError) {
         return NextResponse.json({ error: e.message, conflict: e.status === 409 }, { status: e.status });
@@ -253,9 +284,21 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
     done = (write.event as typeof event) || null;
   } else {
     // Atomic targeted write plus post-write read in one database operation.
+    // A deliberate status override carries its compare-and-set predicate IN
+    // THE WRITE FILTER (IA-06): the precheck alone cannot close the race
+    // against another editor or the lifecycle engine — if the stored status
+    // moved on, the match fails and the write never happens.
+    const filter = ownedEventFilter(id, user) as Record<string, unknown>;
+    if (statusChange && !wantsResume) filter.status = body.baseStatus;
     done = Object.keys(set).length
-      ? await Event.findOneAndUpdate(ownedEventFilter(id, user), { $set: set }, { returnDocument: "after" })
+      ? await Event.findOneAndUpdate(filter, { $set: set }, { returnDocument: "after" })
       : event;
+    if (!done && statusChange && !wantsResume) {
+      return NextResponse.json(
+        { error: "This event's status changed since you loaded it — review the current status before overriding.", conflict: true },
+        { status: 409 }
+      );
+    }
   }
 
   // Meaningful transitions only — autosave PATCHes fire constantly, so generic

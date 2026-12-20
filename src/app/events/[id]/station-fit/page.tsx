@@ -1,5 +1,5 @@
 import { notFound, redirect } from "next/navigation";
-import { auth } from "@/auth";
+import { requireUser } from "@/auth";
 import { connectDB } from "@/lib/db";
 import { Event } from "@/lib/models";
 import { serializeEvent } from "@/lib/serialize";
@@ -8,14 +8,14 @@ import { StationFitTable } from "@/components/workspace/HyroxTactic";
 export const dynamic = "force-dynamic";
 
 export default async function StationFitPage(props: { params: Promise<{ id: string }> }) {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/login");
+  const user = await requireUser();
+  if (!user) redirect("/login");
   const { id } = await props.params;
 
   await connectDB();
-  const isAdmin = (session.user as { role?: string }).role === "admin";
+  const isAdmin = user.role === "admin";
   const event = await Event.findOne(
-    isAdmin ? { _id: id } : { _id: id, $or: [{ ownerId: session.user.id }, { teamLeaders: session.user.id }] }
+    isAdmin ? { _id: id } : { _id: id, $or: [{ ownerId: user.id }, { teamLeaders: user.id }] }
   );
   if (!event) notFound();
   const dto = serializeEvent(event);

@@ -1,10 +1,9 @@
 import Link from "next/link";
 import { FolderOpen, FileText, ImageIcon } from "lucide-react";
-import { auth } from "@/auth";
+import { requireUser } from "@/auth";
 import { redirect } from "next/navigation";
 import { connectDB } from "@/lib/db";
 import { FileDoc } from "@/lib/models";
-import { purgeOrphanFiles } from "@/lib/files";
 import { serializeFile } from "@/lib/serialize";
 import { fmtDate, fmtSize, isImageMime, isPdfMime } from "@/lib/utils";
 import { Card, Empty } from "@/components/ui";
@@ -13,14 +12,12 @@ import { FileTypeBadge } from "@/components/FileViewers";
 export const dynamic = "force-dynamic";
 
 export default async function FilesPage() {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/login");
+  const user = await requireUser();
+  if (!user) redirect("/login");
 
   await connectDB();
-  // Drop uploads no longer attached to any event/template — saves storage
-  const purged = await purgeOrphanFiles(session.user.id).catch(() => 0);
   const files = (
-    await FileDoc.find({ ownerId: session.user.id })
+    await FileDoc.find({ ownerId: user.id })
       .populate("eventId", "name")
       .sort({ createdAt: -1 })
       .limit(100)
@@ -37,11 +34,6 @@ export default async function FilesPage() {
       </h1>
       <p className="mb-6 text-sm text-slate-500">
         All uploads across your events and Bookshelf ({files.length})
-        {purged > 0 && (
-          <span className="ml-2 text-emerald-600">
-            · {purged} unlinked {purged === 1 ? "file" : "files"} cleaned up
-          </span>
-        )}
       </p>
 
       {files.length === 0 ? (

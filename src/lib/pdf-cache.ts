@@ -22,6 +22,19 @@ const MAX_ENTRIES = Math.max(1, Number(process.env.PDF_CACHE_MAX_ENTRIES ?? "24"
 const MAX_BYTES = Math.max(1, Number(process.env.PDF_CACHE_MAX_BYTES ?? String(16 * 1024 * 1024)) || 16 * 1024 * 1024);
 
 const MAX_IN_FLIGHT = Math.max(1, Number(process.env.PDF_CACHE_MAX_IN_FLIGHT ?? "1") || 1);
+// Pending renders waiting for a worker slot. Without a bound a burst of
+// distinct keys (e.g. many different events exported at once) queues
+// unboundedly behind the single worker — memory growth plus unbounded
+// latency. Excess requests get a controlled overload response instead.
+const MAX_QUEUE = Math.max(0, Number(process.env.PDF_CACHE_MAX_QUEUE ?? "8") || 8);
+
+/** Controlled overload signal — routes map this to 503/Retry-After. */
+export class PdfOverloadError extends Error {
+  constructor() {
+    super("PDF render queue is full — retry shortly");
+    this.name = "PdfOverloadError";
+  }
+}
 
 type RenderTask = {
   key: string;
@@ -93,26 +106,22 @@ function pumpPdfQueue() {
   while ((g._pdfCacheActive || 0) < MAX_IN_FLIGHT && g._pdfCacheQueue.length) {
     const task = g._pdfCacheQueue.shift()!;
     g._pdfCacheActive = (g._pdfCacheActive || 0) + 1;
-    const promise = (async () => {
+    // The shared inflight promise was registered at enqueue time; the worker
+    // simply settles it. Failure clears the inflight entry without caching
+    // anything, so a later request retries cleanly.
+    (async () => {
       try {
         const buf = await task.render();
         storeRendered(task.key, buf);
         task.resolve(buf);
-        return buf;
       } catch (err) {
         task.reject(err);
-        throw err;
       } finally {
         g._pdfCacheActive = Math.max(0, (g._pdfCacheActive || 0) - 1);
         g._pdfCacheInflight?.delete(task.key);
         pumpPdfQueue();
       }
     })();
-    // The shared promise is exactly the render lifecycle. Error handling is
-    // attached immediately so a failed render cannot become an unhandled
-    // rejection for additional waiters; each waiter still receives the error.
-    promise.catch(() => null);
-    g._pdfCacheInflight.set(task.key, promise);
   }
 }
 
@@ -136,9 +145,20 @@ export async function renderPdfCached(key: string, render: () => Promise<Buffer>
   const existing = g._pdfCacheInflight?.get(key);
   if (existing) return existing;
   if (!g._pdfCacheQueue) g._pdfCacheQueue = [];
+  if (!g._pdfCacheInflight) g._pdfCacheInflight = new Map();
+  if (g._pdfCacheQueue.length >= MAX_QUEUE) {
+    throw new PdfOverloadError();
+  }
+  // Register the shared promise AT ENQUEUE TIME (IA-09): identical requests
+  // arriving while the worker is busy with an unrelated render must join this
+  // one task, not queue duplicates. The entry lives until the render settles.
   const promise = new Promise<Buffer>((resolve, reject) => {
     g._pdfCacheQueue!.push({ key, render, resolve, reject });
   });
+  // Attach a no-op error handler so a failed render with multiple waiters
+  // cannot surface as an unhandled rejection; every waiter still rejects.
+  promise.catch(() => null);
+  g._pdfCacheInflight.set(key, promise);
   pumpPdfQueue();
   return promise;
 }

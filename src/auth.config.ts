@@ -27,17 +27,17 @@ export const authConfig = {
       if (!isLoggedIn) return false; // → NextAuth redirects to signIn page
       return true;
     },
-    jwt({ token, user, trigger, session }) {
+    jwt({ token, user }) {
       if (user) {
         token.uid = user.id;
         token.acronym = (user as { acronym?: string }).acronym;
         token.role = (user as { role?: string }).role || "team_leader";
         token.mustChangePassword = !!(user as { mustChangePassword?: boolean }).mustChangePassword;
+        token.pwv = Number((user as { passwordVersion?: number }).passwordVersion || 0);
       }
-      // Client-side session update (e.g. after forced password change)
-      if (trigger === "update" && session && "mustChangePassword" in session) {
-        token.mustChangePassword = !!session.mustChangePassword;
-      }
+      // NOTE: client-side session update() calls are never trusted as proof
+      // of account state — role/validity/password-version are re-established
+      // from the database on every server-side authorization check (IA-02).
       return token;
     },
     session({ session, token }) {
@@ -47,6 +47,7 @@ export const authConfig = {
         u.acronym = String((token as { acronym?: string }).acronym || "");
         u.role = String((token as { role?: string }).role || "team_leader");
         u.mustChangePassword = !!(token as { mustChangePassword?: boolean }).mustChangePassword;
+        (u as { pwv?: number }).pwv = Number((token as { pwv?: number }).pwv ?? 0);
       }
       return session;
     },

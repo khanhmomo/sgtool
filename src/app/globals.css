@@ -131,3 +131,33 @@ body {
   filter: grayscale(0.55) saturate(0.65) brightness(1.04) contrast(0.92);
 }
 
+
+/* ── What's New tour — subtle transitions, disabled under reduced motion ── */
+@keyframes tour-visual-in {
+  from { opacity: 0; transform: translateX(10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes tour-copy-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes tour-dialog-in {
+  from { opacity: 0; transform: scale(0.985); }
+  to { opacity: 1; transform: scale(1); }
+}
+.tour-dialog {
+  animation: tour-dialog-in 160ms ease-out;
+}
+.tour-slide-visual {
+  animation: tour-visual-in 180ms ease-out;
+}
+.tour-slide-copy {
+  animation: tour-copy-in 180ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-dialog,
+  .tour-slide-visual,
+  .tour-slide-copy {
+    animation: none;
+  }
+}

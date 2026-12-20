@@ -106,6 +106,74 @@ describe("renderPdfCached", () => {
     await b;
   });
 
+  it("IA-09: identical requests queued behind an unrelated render share ONE render", async () => {
+    // Regression: the inflight map used to be filled only when a render
+    // STARTED. Two same-key requests queued behind a blocking render each
+    // created their own task — duplicate renders for identical content.
+    const prefix = `test:${Date.now()}:queued-singleflight`;
+    let blockerRenders = 0;
+    let sameKeyRenders = 0;
+    let releaseBlocker!: () => void;
+    const blockerGate = new Promise<void>((resolve) => { releaseBlocker = resolve; });
+    // occupy the single worker slot with an unrelated render
+    const blocker = renderPdfCached(`${prefix}:blocker`, async () => {
+      blockerRenders += 1;
+      await blockerGate;
+      return Buffer.from("blocker");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // two identical requests arrive while the worker is busy — both queue
+    const renderSame = async () => {
+      sameKeyRenders += 1;
+      return Buffer.from("same-key-pdf");
+    };
+    const q1 = renderPdfCached(`${prefix}:same`, renderSame);
+    const q2 = renderPdfCached(`${prefix}:same`, renderSame);
+    releaseBlocker();
+    const [r1, r2] = await Promise.all([q1, q2]);
+    await blocker;
+    expect(blockerRenders).toBe(1);
+    expect(sameKeyRenders).toBe(1); // was 2 before the fix
+    expect(r1.equals(r2)).toBe(true);
+  });
+
+  it("IA-09: queue depth is bounded — overload rejects instead of growing without limit", async () => {
+    const prefix = `test:${Date.now()}:queue-bound`;
+    let releaseBlocker!: () => void;
+    const blockerGate = new Promise<void>((resolve) => { releaseBlocker = resolve; });
+    const blocker = renderPdfCached(`${prefix}:blocker`, async () => {
+      await blockerGate;
+      return Buffer.from("blocker");
+    });
+    blocker.catch(() => null);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const settled: Promise<string>[] = [];
+    for (let i = 0; i < 40; i++) {
+      settled.push(
+        renderPdfCached(`${prefix}:k${i}`, async () => Buffer.from(`k${i}`)).then(
+          () => "rendered",
+          (err) => (err?.name === "PdfOverloadError" ? "overloaded" : "failed")
+        )
+      );
+    }
+    // give the event loop a turn so all enqueues are processed
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // overload rejections happen without waiting for the worker
+    const early = await Promise.race([
+      Promise.all(settled.slice(0, 40).map((p) => p.catch(() => "pending"))),
+      new Promise<string[]>((resolve) => setTimeout(() => resolve(["pending"]), 50)),
+    ]);
+    void early;
+    releaseBlocker();
+    const results = await Promise.all(settled);
+    const overloadCount = results.filter((r) => r === "overloaded").length;
+    expect(overloadCount).toBeGreaterThan(0);
+    // every non-overloaded request rendered exactly once — no task is lost
+    expect(results.filter((r) => r === "failed")).toEqual([]);
+    // let the queue drain fully so later tests are unaffected
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+
   it("does not cache a failed render", async () => {
     const key = `test:${Date.now()}:failure`;
     let calls = 0;

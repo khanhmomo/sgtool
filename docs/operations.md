@@ -170,6 +170,8 @@ If R2 probes fail but the application remains up:
 
 Camera-check photos and uploaded files are publicly addressable objects with unguessable keys. Treat URLs as capabilities and do not place them in tickets, logs or documentation.
 
+**Public object URL policy (explicit product decision):** hiding a file from a page or revoking an event link does NOT revoke a previously known object URL — anyone who already copied the direct URL keeps access until the object itself is deleted. This is accepted for the current product because objects are unguessable-capability addressed, the content is operational rather than personal-payment-grade sensitive, and signed-expiry URLs would break the existing public photographer download flows. TLs must treat every uploaded document as potentially permanent once shared and must not upload genuinely confidential material; deletion of the file in the app deletes the object and is the only true revocation.
+
 ## Email and Gemini incidents
 
 Email sending is intentionally best-effort around the underlying account/review write. A failed email must surface as `emailSent:false` with an error in the API response; it is not silently retried. For Gmail failures, verify the app password, Google account security state and SMTP reachability with the operator check. Delivery to inbox/spam requires provider evidence and is not covered by application health.

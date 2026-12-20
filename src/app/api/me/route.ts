@@ -22,6 +22,9 @@ const schema = z.object({
     .optional(),
   currentPassword: z.string().optional(),
   newPassword: z.string().min(8).max(100).optional(),
+  // What's New acknowledgement for one release version — format-validated and
+  // stored per version so each future release is acknowledged independently
+  releaseAck: z.string().regex(/^v\d+\.\d+\.\d+$/).max(40).optional(),
 });
 
 async function PATCH_handler(req: Request) {
@@ -40,7 +43,7 @@ async function PATCH_handler(req: Request) {
 
   const $set: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(parsed.data)) {
-    if (v !== undefined && k !== "currentPassword" && k !== "newPassword") $set[k] = v;
+    if (v !== undefined && k !== "currentPassword" && k !== "newPassword" && k !== "releaseAck") $set[k] = v;
   }
 
   if (parsed.data.newPassword) {
@@ -55,6 +58,8 @@ async function PATCH_handler(req: Request) {
     $set.passwordHash = await bcrypt.hash(parsed.data.newPassword, 10);
     $set.mustChangePassword = false;
   }
+  // Any password rotation invalidates every existing session, including this
+  // one — the user signs back in with the new credential (IA-02).
 
   if (parsed.data.acronym) {
     const clash = await User.findOne({
@@ -67,8 +72,17 @@ async function PATCH_handler(req: Request) {
     $set.acronym = parsed.data.acronym.toUpperCase();
   }
 
-  const doc = await User.findByIdAndUpdate(user.id, { $set }, { new: true });
+  const update: Record<string, unknown> = { $set };
+  if (parsed.data.releaseAck) {
+    update.$addToSet = { releaseAcks: parsed.data.releaseAck };
+  }
+  if (parsed.data.newPassword) update.$inc = { passwordVersion: 1 };
+  const doc = await User.findByIdAndUpdate(user.id, update, { new: true });
   if (!doc) return NextResponse.json({ error: "User not found" }, { status: 404 });
+  if (parsed.data.newPassword) {
+    const { invalidateAuthCache } = await import("@/lib/auth-cache");
+    invalidateAuthCache(String(user.id));
+  }
   return NextResponse.json({ user: serializeUser(doc) });
 }
 

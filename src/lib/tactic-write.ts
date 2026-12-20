@@ -328,6 +328,11 @@ export async function applyProtectedTacticWrite(input: {
   user: UserLike;
   body: Record<string, unknown>;
   extraSet?: Record<string, unknown>;
+  // Additional compare-and-set predicates merged into the atomic commit
+  // filter — e.g. the lifecycle status CAS. A missed match surfaces as a
+  // retryable lock conflict, and the retried write is revalidated from
+  // scratch, so no stale predicate can ever overwrite fresher state.
+  extraFilter?: Record<string, unknown>;
   /** Server-only operation label used by restore; never read from the client body. */
   trustedRevisionReason?: TacticRevisionReason;
   /** Deliberate one-off operations such as restore use strict CAS, without same-writer continuation. */
@@ -597,6 +602,7 @@ export async function applyProtectedTacticWrite(input: {
     let done: typeof event | null = event;
     if (Object.keys(set).length) {
       const commitFilter = authEventFilter(eventId, user) as Record<string, unknown>;
+      if (input.extraFilter) Object.assign(commitFilter, input.extraFilter);
       const fence = Number(event.tacticWriteFence || 0);
       // Legacy documents do not have the field at all. In Mongo, null inside
       // $in matches both explicit null and absence; after the first fenced

@@ -1,7 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { after } from "next/server";
 import { headers } from "next/headers";
-import { auth } from "@/auth";
+import { requireUser } from "@/auth";
 import { connectDB } from "@/lib/db";
 import { visitorHash } from "@/lib/visitor";
 import { Event, FileDoc, PageView } from "@/lib/models";
@@ -16,14 +16,14 @@ export default async function EventPage(props: {
   searchParams: Promise<{ tab?: string; day?: string; focus?: string }>;
 }) {
   return withPageTelemetry("/events/[id]", async () => {
-    const session = await auth();
-    if (!session?.user?.id) redirect("/login");
+    const user = await requireUser();
+    if (!user) redirect("/login");
     const { id } = await props.params;
     const { tab, day, focus } = await props.searchParams;
 
     await connectDB();
-    const isAdmin = (session.user as { role?: string }).role === "admin";
-    const event = await Event.findOne(isAdmin ? { _id: id } : { _id: id, $or: [{ ownerId: session.user.id }, { teamLeaders: session.user.id }] });
+    const isAdmin = user.role === "admin";
+    const event = await Event.findOne(isAdmin ? { _id: id } : { _id: id, $or: [{ ownerId: user.id }, { teamLeaders: user.id }] });
     if (!event) notFound();
     const files = await FileDoc.find({ eventId: event._id }).sort({ createdAt: -1 }).lean();
 
@@ -36,7 +36,7 @@ export default async function EventPage(props: {
     const ip = (h.get("x-forwarded-for") || "").split(",")[0].trim();
     const vid = visitorHash(ip, ua);
     const eventId = event._id;
-    const userId = session.user.id;
+    const userId = user.id;
     const slug = event.shareSlug || "";
     after(async () => {
       try {

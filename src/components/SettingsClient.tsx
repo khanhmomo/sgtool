@@ -33,7 +33,7 @@ export default function SettingsClient({ user }: { user: UserDTO }) {
       if (!res.ok) {
         setPwMsg({ kind: "error", text: data.error || "Password change failed." });
       } else {
-        setPwMsg({ kind: "ok", text: "Password updated." });
+        setPwMsg({ kind: "ok", text: "Password updated. All sessions were signed out — sign in again with your new password." });
         setPw({ current: "", next: "", confirm: "" });
       }
     } finally {

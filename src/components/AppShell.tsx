@@ -5,6 +5,8 @@ import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { signOut } from "next-auth/react";
+import WhatsNewTour from "@/components/WhatsNewTour";
+import { CURRENT_RELEASE } from "@/lib/release";
 import {
   LayoutDashboard,
   CalendarDays,
@@ -17,6 +19,7 @@ import {
   BookOpen,
   ChevronDown,
   Menu,
+  Sparkles,
   Star,
   X,
 } from "lucide-react";
@@ -36,9 +39,17 @@ const MENU_NAV = [
 
 export default function AppShell({
   user,
+  userId,
+  releaseVersion,
+  releaseAcknowledged,
+  mustChangePassword,
   children,
 }: {
   user: { name: string; acronym: string; email: string; role?: string; image?: string };
+  userId?: string;
+  releaseVersion?: string;
+  releaseAcknowledged?: boolean;
+  mustChangePassword?: boolean;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -46,6 +57,59 @@ export default function AppShell({
   const [q, setQ] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const version = releaseVersion || CURRENT_RELEASE.version;
+  const ackKey = `sgtool-tour-ack-${version}-${userId || "unknown"}`;
+  const sessionKey = `sgtool-tour-session-${version}`;
+
+  // Close any acknowledgement locally the instant the user exits the tour,
+  // then persist to the account. The server record is authoritative across
+  // browsers; the local keys only prevent a re-open flash on fast refreshes
+  // and repeated auto-opens inside one session when persistence fails.
+  function acknowledgeTour() {
+    try {
+      window.localStorage.setItem(ackKey, "1");
+      window.sessionStorage.setItem(sessionKey, "1");
+    } catch {
+      // storage unavailable — the server write below is the durable record
+    }
+    fetch("/api/me", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ releaseAck: version }),
+    }).catch(() => {
+      // deliberately silent: a failed write must not trap the user in the
+      // tour, and the session key above prevents re-opening this session
+    });
+  }
+
+  function closeTour() {
+    setTourOpen(false);
+    acknowledgeTour();
+  }
+
+  // Auto-open exactly once: first authenticated dashboard visit of an account
+  // that has not acknowledged this release. Never before the forced password
+  // change is complete, never on public pages (AppShell does not render there
+  // at all), never repeatedly within a session.
+  useEffect(() => {
+    if (tourOpen) return;
+    if (!userId || releaseAcknowledged || mustChangePassword) return;
+    if (pathname !== "/dashboard") return;
+    let suppressed = false;
+    try {
+      suppressed =
+        window.localStorage.getItem(ackKey) === "1" ||
+        window.sessionStorage.getItem(sessionKey) === "1";
+    } catch {
+      suppressed = false;
+    }
+    if (suppressed) return;
+    // let the dashboard render and become usable first
+    const t = setTimeout(() => setTourOpen(true), 900);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname, userId, releaseAcknowledged, mustChangePassword]);
   const menuRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -209,6 +273,17 @@ export default function AppShell({
                 })}
                 <div className="my-1 border-t border-slate-100" />
                 <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setTourOpen(true);
+                  }}
+                  className="flex w-full items-center gap-3 px-3 py-2 text-sm text-slate-700 transition-colors hover:bg-slate-50"
+                >
+                  <Sparkles size={16} className="text-slate-400" />
+                  <span className="flex-1 text-left">What&apos;s New</span>
+                  <span className="text-[10px] font-medium text-slate-400">{version}</span>
+                </button>
+                <button
                   onClick={() => signOut({ callbackUrl: "/login" })}
                   className="flex w-full items-center gap-3 px-3 py-2 text-sm text-slate-700 transition-colors hover:bg-slate-50"
                 >
@@ -272,6 +347,17 @@ export default function AppShell({
               })}
               <div className="my-1 border-t border-slate-100" />
               <button
+                onClick={() => {
+                  setMenuOpen(false);
+                  setTourOpen(true);
+                }}
+                className="flex w-full items-center gap-3 px-4 py-3 text-base text-slate-700 transition-colors active:bg-slate-50"
+              >
+                <Sparkles size={18} className="text-slate-400" />
+                <span className="flex-1 text-left">What&apos;s New</span>
+                <span className="text-xs font-medium text-slate-400">{version}</span>
+              </button>
+              <button
                 onClick={() => signOut({ callbackUrl: "/login" })}
                 className="flex w-full items-center gap-3 px-4 py-3 text-base text-slate-700 transition-colors active:bg-slate-50"
               >
@@ -292,6 +378,13 @@ export default function AppShell({
       >
         {children}
       </main>
+
+      {tourOpen && (
+        <WhatsNewTour
+          release={CURRENT_RELEASE}
+          onClose={() => closeTour()}
+        />
+      )}
 
       {/* Mobile bottom tab bar */}
       <nav ref={navRef} className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden">

@@ -80,7 +80,10 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
     $set.mustChangePassword = true;
   }
 
-  const doc = await User.findByIdAndUpdate(id, { $set }, { new: true });
+  const update: Record<string, unknown> = { $set };
+  // password reset kills every session established with the old credential
+  if (parsed.data.resetPassword) update.$inc = { passwordVersion: 1 };
+  const doc = await User.findByIdAndUpdate(id, update, { new: true });
   // revoke immediately on this instance — other instances follow within the
   // cache TTL; without this the deactivation would lag up to 60s here too
   if (parsed.data.active !== undefined || parsed.data.role || parsed.data.resetPassword) {

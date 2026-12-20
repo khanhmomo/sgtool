@@ -44,12 +44,15 @@ interface EventLite {
   }[];
   tactic?: TacticRow[];
   tacticPublished?: boolean;
+  tacticWriteFence?: number;
   locationLogs?: {
     id?: string;
     acronym: string;
     spot: string;
     type: string;
     lsIndex: number | null;
+    lat?: number;
+    lng?: number;
     seq: number;
     label?: string;
     positionId?: string;
@@ -66,7 +69,7 @@ interface EventLite {
 async function loadEvent(slug: string): Promise<EventLite | null> {
   await connectDB();
   return (await Event.findOne({ shareSlug: slug })
-    .select("name type date endDate venue course positions photographers tacticDays tactic tacticPublished locationLogs")
+    .select("name type date endDate venue course positions photographers tacticDays tactic tacticPublished locationLogs tacticWriteFence")
     .lean()) as EventLite | null;
 }
 
@@ -185,9 +188,11 @@ async function POST_handler(req: Request, ctx: Ctx) {
   const type = body.type === "ls" ? "ls" : body.type === "camera" ? "camera" : null;
   const lsNumber = Number(body.lsIndex);
   const lsIndex = type === "ls" && Number.isInteger(lsNumber) && (SUPPORTED_LS_SLOTS as readonly number[]).includes(lsNumber) ? lsNumber : null;
-  const lat = Number(body.lat);
-  const lng = Number(body.lng);
-  const accuracy = Number(body.accuracy);
+  // Strict numeric typing (IA-07): Number(null) is 0 — a valid-looking
+  // coordinate in the Gulf of Guinea — and string payloads must not coerce.
+  const lat = typeof body.lat === "number" ? body.lat : NaN;
+  const lng = typeof body.lng === "number" ? body.lng : NaN;
+  const accuracy = typeof body.accuracy === "number" ? body.accuracy : NaN;
   const confirmRowId = String(body.confirmRowId || "").trim();
   const manualRowId = String(body.manualRowId || "").trim();
   const legacySpot = String(body.spot || "").trim();
@@ -231,6 +236,21 @@ async function POST_handler(req: Request, ctx: Ctx) {
     ? (event.locationLogs || []).find((l) => l.clientMutationId === clientMutationId)
     : null;
   if (priorSubmission) {
+    // A replay is only valid when it IS the same request (IA-07): mutation ids
+    // dedupe retries of one payload — a conflicting payload reusing the id is a
+    // client bug or abuse and must be rejected, never confirmed.
+    const sameRequest =
+      priorSubmission.acronym === acronym &&
+      priorSubmission.type === type &&
+      (priorSubmission.lsIndex ?? null) === (type === "ls" ? lsIndex : null) &&
+      Number(priorSubmission.lat) === lat &&
+      Number(priorSubmission.lng) === lng;
+    if (!sameRequest) {
+      return NextResponse.json(
+        { ok: false, code: "mutation-conflict", error: "This submission identifier was already used with different content — submit with a new identifier", canManualFallback: false },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(submissionSuccessPayload(priorSubmission, event, true));
   }
 
@@ -364,8 +384,8 @@ async function POST_handler(req: Request, ctx: Ctx) {
             { $eq: ["$$log.acronym", acronym] },
             { $eq: ["$$log.type", type] },
             { $eq: [{ $ifNull: ["$$log.lsIndex", null] }, finalLsIndex] },
-            { $eq: ["$$log.day", chosen.day] },
-            { $eq: ["$$log.tacticRowId", chosen.rowId] },
+            { $eq: ["$$log.day", { $literal: chosen.day }] },
+            { $eq: ["$$log.tacticRowId", { $literal: chosen.rowId }] },
           ],
         },
       },
@@ -378,9 +398,12 @@ async function POST_handler(req: Request, ctx: Ctx) {
         $concatArrays: [
           existingLogs,
           [{
-            ...entryConstants,
+            // Every string here is expression-position data inside the
+            // pipeline: user-controlled values must be $literal or a leading
+            // "$" would evaluate as a field path (IA-07).
+            ...Object.fromEntries(Object.entries(entryConstants).map(([k, v]) => [k, typeof v === "string" ? { $literal: v } : v])),
             seq: "$$atomicSeq",
-            label: { $concat: [tag, " - ", chosen.spot, " (#", { $toString: "$$atomicSeq" }, ")"] },
+            label: { $concat: [{ $literal: tag }, " - ", { $literal: chosen.spot }, " (#", { $toString: "$$atomicSeq" }, ")"] },
           }],
         ],
       },
@@ -396,7 +419,15 @@ async function POST_handler(req: Request, ctx: Ctx) {
   let concurrentReplay: StoredLocationLog | null = null;
   try {
     await connectDB();
-    const writeFilter: Record<string, unknown> = { _id: event._id };
+    // Atomic write binding (IA-07): the commit is valid only while the exact
+    // validated conditions still hold. `shareSlug` defeats link revocation;
+    // the tactic fence defeats publication flips, reassignment and row removal
+    // because every protected tactic write bumps it. A missed match surfaces
+    // below as a recoverable error — the photographer simply retries against
+    // fresh state.
+    const writeFilter: Record<string, unknown> = { _id: event._id, shareSlug: slug };
+    const fence = Number(event.tacticWriteFence || 0);
+    writeFilter.tacticWriteFence = { $in: fence === 0 ? [0, null] : [fence] };
     if (clientMutationId) writeFilter["locationLogs.clientMutationId"] = { $ne: clientMutationId };
     const updated = await Event.findOneAndUpdate(
       writeFilter,
@@ -427,8 +458,15 @@ async function POST_handler(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Could not save your location — please try again" }, { status: 503 });
   }
   if (!committedEntry) {
-    if (clientMutationId) {
-      return NextResponse.json({ error: "Could not confirm the location write — please try again" }, { status: 503 });
+    // The write filter embeds the validated slug/tactic fence, so a missed
+    // commit with capacity remaining means the event state changed during
+    // validation — report the recoverable conflict honestly rather than a
+    // capacity or server error.
+    if (priorCount < 40) {
+      return NextResponse.json(
+        { ok: false, code: "event-changed", error: "The event or assignment changed while submitting — retry to use the current assignments", canManualFallback: false },
+        { status: 409 }
+      );
     }
     return NextResponse.json({ error: "Location log limit reached for this event" }, { status: 429 });
   }

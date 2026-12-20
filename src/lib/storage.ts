@@ -48,6 +48,38 @@ export function validateUpload(filename: string, mime: string, size: number): st
   return null;
 }
 
+/**
+ * Magic-byte verification for the binary formats and a text sanity check for
+ * XML/GPX. Extension/MIME agreement alone does not prove the content really
+ * is that type — a renamed executable or script must not be served as an
+ * innocent image/PDF from the public file host.
+ */
+export function bytesMatchType(canonical: string, buf: Buffer): boolean {
+  if (buf.length < 4) return false;
+  switch (canonical) {
+    case "application/pdf":
+      return buf.subarray(0, 5).toString("latin1") === "%PDF-";
+    case "image/jpeg":
+      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    case "image/png":
+      return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    case "image/webp":
+      return buf.subarray(0, 4).toString("latin1") === "RIFF" && buf.length >= 12 && buf.subarray(8, 12).toString("latin1") === "WEBP";
+    case "image/gif":
+      return buf.subarray(0, 3).toString("latin1") === "GIF";
+    case "application/gpx+xml":
+    case "text/xml": {
+      // text formats have no magic bytes; require plausible XML content and
+      // reject obviously binary payloads (NUL bytes in the first block)
+      const head = buf.subarray(0, Math.min(buf.length, 512));
+      if (head.includes(0)) return false;
+      return /<\s*(\?xml|gpx|kml)[\s>]/i.test(head.toString("utf8"));
+    }
+    default:
+      return false;
+  }
+}
+
 export interface StoredFile {
   url: string;
   filename: string;
@@ -124,6 +156,12 @@ export async function storeFile(file: File): Promise<StoredFile> {
   const contentType = uploadContentType(file.name, file.type);
   if (!contentType) throw new Error("File type not supported.");
 
+  // prove the content really is the declared type before it reaches storage
+  const sniffBuf = Buffer.from(await file.arrayBuffer());
+  if (!bytesMatchType(contentType, sniffBuf)) {
+    throw new Error("File content does not match its type — the file may be corrupt or mislabeled.");
+  }
+
   const safeBase =
     path
       .basename(file.name)
@@ -132,7 +170,7 @@ export async function storeFile(file: File): Promise<StoredFile> {
   const key = `${crypto.randomUUID()}-${safeBase}`;
 
   if (r2Enabled()) {
-    const buf = await file.arrayBuffer();
+    const buf = sniffBuf;
     const url = await r2Put(key, buf, contentType);
     return { url, filename: file.name, mime: contentType, size: file.size };
   }
@@ -145,7 +183,7 @@ export async function storeFile(file: File): Promise<StoredFile> {
     ensureLoadtestStorageDir();
     const out = loadtestStoragePath(key);
     if (!out) throw new Error("Mock storage key is invalid");
-    const buf = Buffer.from(await file.arrayBuffer());
+    const buf = sniffBuf;
     await fs.writeFile(out, buf);
     return { url: `${mockStorage.publicBase}/${key}`, filename: file.name, mime: contentType, size: file.size };
   }
@@ -160,7 +198,7 @@ export async function storeFile(file: File): Promise<StoredFile> {
   // Local development fallback — files land in public/uploads (gitignored).
   const dir = path.join(process.cwd(), "public", "uploads");
   await fs.mkdir(dir, { recursive: true });
-  const buf = Buffer.from(await file.arrayBuffer());
+  const buf = sniffBuf;
   await fs.writeFile(path.join(dir, key), buf);
   return {
     url: `/uploads/${key}`,

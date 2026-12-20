@@ -38,3 +38,25 @@ describe("storage upload type validation", () => {
     await expect(storeFile(file)).rejects.toThrow(/storage is not configured/i);
   });
 });
+
+describe("byte-signature validation", () => {
+  it("accepts genuine magic bytes", async () => {
+    const { bytesMatchType } = await import("./storage");
+    expect(bytesMatchType("application/pdf", Buffer.from("%PDF-1.7 rest"))).toBe(true);
+    expect(bytesMatchType("image/png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]))).toBe(true);
+    expect(bytesMatchType("image/jpeg", Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]))).toBe(true);
+    expect(bytesMatchType("image/gif", Buffer.from("GIF89a...."))).toBe(true);
+    expect(bytesMatchType("image/webp", Buffer.from("RIFFxxxxWEBPvp8"))).toBe(true);
+    expect(bytesMatchType("application/gpx+xml", Buffer.from('<?xml version="1.0"?><gpx version="1.1">'))).toBe(true);
+  });
+  it("rejects misleading bytes", async () => {
+    const { bytesMatchType } = await import("./storage");
+    // executable/script content labeled as innocent types
+    expect(bytesMatchType("application/pdf", Buffer.from("MZ\x90\x00 exe"))).toBe(false);
+    expect(bytesMatchType("image/png", Buffer.from("<script>alert(1)</script>"))).toBe(false);
+    expect(bytesMatchType("image/jpeg", Buffer.from("%PDF-1.7"))).toBe(false);
+    // binary payload masquerading as XML
+    expect(bytesMatchType("text/xml", Buffer.from([0x00, 0x01, 0x02, 0x03, 0x04]))).toBe(false);
+    expect(bytesMatchType("application/gpx+xml", Buffer.from("not xml at all"))).toBe(false);
+  });
+});

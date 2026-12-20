@@ -9,10 +9,8 @@
  *    database documents. Only normalized route names, operation types,
  *    durations, statuses, and coarse classifications.
  *  - Bounded growth: TTL indexes on every collection, retention configurable
- *    through env vars. Raw request samples are the percentile source — at
- *    this app's traffic volume (tens of req/min) exact percentiles from
- *    samples are both honest and cheap; documented scaling path is
- *    minute-bucket histograms when volume grows.
+ *    through env vars. Raw request rows are the durable source of truth;
+ *    minute rollups are derived from them by serialized reconciliation.
  *  - No recursion: telemetry ingestion routes and telemetry-owned DB
  *    collections are excluded from instrumentation.
  */
@@ -237,25 +235,22 @@ export async function flushTelemetry(): Promise<{ flushed: number }> {
           try {
             const { connectDB } = await import("./db");
             const { TelemetryRequest, TelemetryError, TelemetryRum, TelemetryHealth } = await import("./models");
-            const { computeMinuteIncrements, writeMinuteIncrements, nextTelemetryEpoch } = await import("./telemetry-rollup");
             await connectDB();
             const ops: Promise<unknown>[] = [];
             if (requests.length) {
-              // Durable ordering is the correctness boundary: write the raw
-              // source rows first, allocate a shared monotonic epoch only after
-              // that write is acknowledged, then write derivative increments.
-              // If the process dies between these steps reconciliation rebuilds
-              // the derivative side from durable raw truth; the reverse ordering
-              // could create counts for rows that never survived and no later
-              // reconciliation could prove them wrong. No routine-row sampling
-              // happens here — sampling raw truth would make exact counters
-              // impossible under the audit requirements.
-              ops.push((async () => {
-                await TelemetryRequest.collection.insertMany(requests as never[], { ordered: false, writeConcern: { w: "majority" } });
-                const epoch = await nextTelemetryEpoch(TELEMETRY_ENV);
-                const increments = computeMinuteIncrements(requests as never);
-                await writeMinuteIncrements(increments, TELEMETRY_ENV, { epoch });
-              })().catch(() => null));
+              // Raw rows are the ONLY thing the write path persists. Minute
+              // rollups are derived exclusively by the serialized reconciliation
+              // passes (see telemetry-rollup.ts): a single logical writer
+              // recomputing absolute values cannot double-count a durable row
+              // or lose one silently, regardless of how flush, crash, retry or
+              // instance-thaw interleavings overlap. There is deliberately no
+              // write-time increment to race with a scan. `writtenAt` stamps
+              // the server insert time so reconciliation can detect rows that
+              // arrive late for minutes it already processed.
+              const stamped = requests.map((r) => ({ ...r, writtenAt: new Date() }));
+              ops.push(
+                TelemetryRequest.collection.insertMany(stamped as never[], { ordered: false, writeConcern: { w: "majority" } }).catch(() => null)
+              );
             }
             if (rum.length) ops.push(TelemetryRum.insertMany(rum, { ordered: false }).catch(() => null));
             if (health.length) ops.push(TelemetryHealth.insertMany(health, { ordered: false }).catch(() => null));

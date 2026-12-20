@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { auth } from "@/auth";
+import { requireUser } from "@/auth";
 import { connectDB } from "@/lib/db";
 import { Preference } from "@/lib/models";
 import PreferenceClient from "./PreferenceClient";
@@ -7,9 +7,9 @@ import PreferenceClient from "./PreferenceClient";
 export const dynamic = "force-dynamic";
 
 export default async function PreferencePage() {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/login");
-  if ((session.user as { role?: string }).role !== "admin") redirect("/dashboard");
+  const user = await requireUser();
+  if (!user) redirect("/login");
+  if (user.role !== "admin") redirect("/dashboard");
 
   await connectDB();
   const prefs = await Preference.find({}).lean();

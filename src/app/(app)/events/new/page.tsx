@@ -1,12 +1,12 @@
-import { auth } from "@/auth";
+import { requireUser } from "@/auth";
 import { redirect } from "next/navigation";
 import NewEventForm from "@/components/NewEventForm";
 
 export const dynamic = "force-dynamic";
 
 export default async function NewEventPage() {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/login");
+  const user = await requireUser();
+  if (!user) redirect("/login");
 
   return (
     <div className="mx-auto max-w-2xl">

@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { connectDB } from "@/lib/db";
-import { Event, CameraCheckSubmission } from "@/lib/models";
+import { Event, CameraCheckSubmission, CameraCheckLock } from "@/lib/models";
 import { analyzeCameraCheck, type CameraCheckAnalysis } from "@/lib/camera-check-ai";
 import { specForBrandModel } from "@/lib/camera-specs";
 import { acceptableChallengeCodes } from "@/lib/challenge-code";
-import { storeFile } from "@/lib/storage";
+import { storeFile, r2KeyFromUrl, r2Delete } from "@/lib/storage";
 import { withTelemetry } from "@/lib/api-telemetry";
 import { rateLimit, clientIp } from "@/lib/rate-limit";
 
@@ -51,7 +51,7 @@ async function POST_handler(req: Request, ctx: Ctx) {
   const cameraCount = Number(form.get("cameraCount") || 0);
 
   if (!acronym) return NextResponse.json({ error: "Please enter your acronym" }, { status: 400 });
-  if (!cameraCount || cameraCount < 1 || cameraCount > 5) {
+  if (!Number.isInteger(cameraCount) || cameraCount < 1 || cameraCount > 5) {
     return NextResponse.json({ error: "1–5 cameras required" }, { status: 400 });
   }
 
@@ -85,7 +85,11 @@ async function POST_handler(req: Request, ctx: Ctx) {
     coreDone: boolean;
     error: string;
     _images: { data: Buffer; mime: string }[];
+    _files: File[];
   }
+  // Phase 1 (IA-08): validate EVERY camera and buffer its images before any
+  // object is stored. Returning a 400 for camera 3 must not strand camera 1's
+  // already-uploaded objects in storage.
   const cameras: CamWork[] = [];
   for (let i = 0; i < cameraCount; i++) {
     const brand = String(form.get(`brand_${i}`) || "").trim();
@@ -114,23 +118,89 @@ async function POST_handler(req: Request, ctx: Ctx) {
       images.push({ file, data: Buffer.from(await file.arrayBuffer()), mime: file.type || "image/jpeg" });
     }
 
-    const photos = [];
-    for (const img of images) {
-      photos.push(await storeFile(img.file));
-    }
-
     cameras.push({
       brand,
       model,
       purpose,
-      photos,
+      photos: [],
       analysis: null,
       coreDone: false,
       error: "",
-      // buffers kept in memory for the background analysis pass
+      // buffers kept in memory for the analysis pass
       _images: images.map((img) => ({ data: img.data, mime: img.mime })),
+      _files: images.map((img) => img.file),
     });
   }
+
+  // Atomic per-photographer submission lock (IA-08): without it, two
+  // concurrent requests both pass the cooldown read before either persists,
+  // double-spending storage and AI analysis. The lock document is unique per
+  // (event, acronym) and expires even if the holder crashes mid-analysis.
+  // Mongoose builds auto-indexes asynchronously; the unique (source, acronym)
+  // index is what makes the upsert race below atomic, so await it explicitly
+  // once per process before relying on it.
+  if (!(globalThis as { _ccLockIndex?: Promise<unknown> })._ccLockIndex) {
+    (globalThis as { _ccLockIndex?: Promise<unknown> })._ccLockIndex = CameraCheckLock.ensureIndexes().catch((e) => {
+      (globalThis as { _ccLockIndex?: Promise<unknown> })._ccLockIndex = undefined;
+      throw e;
+    });
+  }
+  await (globalThis as { _ccLockIndex?: Promise<unknown> })._ccLockIndex;
+
+  const lockToken = crypto.randomUUID();
+  const LOCK_MS = 120 * 1000;
+  let lockHeld = false;
+  const lockStarted = Date.now();
+  for (;;) {
+    const now = Date.now();
+    try {
+      const doc = await CameraCheckLock.findOneAndUpdate(
+        { source: String(event._id), acronym, expiresAt: { $lt: new Date(now) } },
+        { $set: { source: String(event._id), acronym, token: lockToken, expiresAt: new Date(now + LOCK_MS) } },
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
+      ).lean();
+      if (doc) { lockHeld = true; break; }
+    } catch (e) {
+      if ((e as { code?: number })?.code !== 11000) throw e;
+    }
+    if (Date.now() - lockStarted > 3000) break;
+    await new Promise((r) => setTimeout(r, 75));
+  }
+  if (!lockHeld) {
+    return NextResponse.json({ error: "A submission was just received — wait a moment before retrying" }, { status: 429 });
+  }
+
+  try {
+    // Re-check the cooldown INSIDE the lock: a submission that completed just
+    // before this request acquired the lock is otherwise invisible to the
+    // earlier unlocked read.
+    const recentLocked = await CameraCheckSubmission.findOne({
+      source: String(event._id), acronym, createdAt: { $gte: new Date(Date.now() - 2 * 60 * 1000) },
+    }).select("_id").lean();
+    if (recentLocked) {
+      return NextResponse.json({ error: "A submission was just received — wait a moment before retrying" }, { status: 429 });
+    }
+
+    // Phase 2: store photos only after every camera passed validation. If a
+    // later failure aborts the submission, only this attempt's own objects are
+    // removed again — never anything referenced by an existing submission.
+    const attemptUrls: string[] = [];
+    try {
+      for (const cam of cameras) {
+        for (const file of cam._files) {
+          const stored = await storeFile(file);
+          attemptUrls.push(stored.url);
+          cam.photos.push(stored);
+        }
+      }
+    } catch (e) {
+      await Promise.all(attemptUrls.map(async (u) => {
+        const key = r2KeyFromUrl(u);
+        if (key) await r2Delete(key).catch(() => {});
+      }));
+      throw e;
+    }
+
 
   // Validate every camera synchronously and in parallel — the photographer is
   // standing there waiting, and fast feedback is what makes auto-accept safe:
@@ -183,35 +253,49 @@ async function POST_handler(req: Request, ctx: Ctx) {
       ? { status: "denied", reason: failedDetails.join("\n").slice(0, 2000), by: "auto", at: Date.now() }
       : { status: "pending", reason: "", by: "", at: 0 };
 
-  const doc = await CameraCheckSubmission.create({
-    acronym,
-    source: String(event._id),
-    photographerId: match.id,
-    eventLocation: eventLocation || "",
-    cameras: analyzed,
-    allDone,
-    review,
-  });
+    let doc;
+    try {
+      doc = await CameraCheckSubmission.create({
+        acronym,
+        source: String(event._id),
+        photographerId: match.id,
+        eventLocation: eventLocation || "",
+        cameras: analyzed,
+        allDone,
+        review,
+      });
+    } catch (e) {
+      // Persistence failed after uploads — remove only this attempt's objects.
+      await Promise.all(cameras.flatMap((c) => c.photos).map(async (p) => {
+        const key = r2KeyFromUrl(p.url);
+        if (key) await r2Delete(key).catch(() => {});
+      }));
+      throw e;
+    }
 
-  return NextResponse.json({
-    ok: true,
-    submissionId: String(doc._id),
-    allDone,
-    cameras: analyzed.map((c) => ({
-      brand: c.brand,
-      model: c.model,
-      purpose: c.purpose,
-      coreDone: c.coreDone,
-      error: c.error,
-      analysis: c.analysis
-        ? {
-            overall: c.analysis.overall,
-            summary: c.analysis.summary,
-            checks: c.analysis.checks,
-          }
-        : null,
-    })),
-  });
+    return NextResponse.json({
+      ok: true,
+      submissionId: String(doc._id),
+      allDone,
+      cameras: analyzed.map((c) => ({
+        brand: c.brand,
+        model: c.model,
+        purpose: c.purpose,
+        coreDone: c.coreDone,
+        error: c.error,
+        analysis: c.analysis
+          ? {
+              overall: c.analysis.overall,
+              summary: c.analysis.summary,
+              checks: c.analysis.checks,
+            }
+          : null,
+      })),
+    });
+  } finally {
+    // Release only our own acquisition — never another holder's lock.
+    await CameraCheckLock.deleteMany({ source: String(event._id), acronym, token: lockToken }).catch(() => {});
+  }
 }
 
 export const POST = withTelemetry("/api/public/camera-check/[slug]", POST_handler);

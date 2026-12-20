@@ -1,11 +1,11 @@
 import { redirect } from "next/navigation";
-import { auth } from "@/auth";
+import { requireUser } from "@/auth";
 import AccountsClient from "@/components/AccountsClient";
 
 export default async function AccountsPage() {
-  const session = await auth();
-  const role = (session?.user as { role?: string } | undefined)?.role;
-  if (!session?.user) redirect("/login");
+  const user = await requireUser();
+  const role = (user as { role?: string } | undefined)?.role;
+  if (!user) redirect("/login");
   if (role !== "admin") redirect("/dashboard");
 
   return (
@@ -15,7 +15,7 @@ export default async function AccountsPage() {
         Create and manage Team Leader accounts. New accounts must set their own password on first
         sign-in.
       </p>
-      <AccountsClient meId={session.user.id || ""} />
+      <AccountsClient meId={user.id || ""} />
     </div>
   );
 }

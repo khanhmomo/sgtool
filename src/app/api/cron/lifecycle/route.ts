@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { reconcileAll } from "@/lib/lifecycle-engine";
 import { scanTacticHistoryRetention } from "@/lib/tactic-retention";
+import { connectDB } from "@/lib/db";
 import { logServerError } from "@/lib/errors";
 import { withTelemetry } from "@/lib/api-telemetry";
 
@@ -44,10 +45,13 @@ async function GET_handler(req: Request) {
     const reconcileRollups = Promise.all([import("@/lib/telemetry-rollup"), import("@/lib/telemetry")]).then(
       ([{ reconcileTelemetryDurable }, { TELEMETRY_ENV }]) => reconcileTelemetryDurable(TELEMETRY_ENV)
     );
-    const [result, probes, revisionRetention] = await Promise.all([
+    const [result, probes, revisionRetention, fileRetention] = await Promise.all([
       reconcileAll({ source: "cron" }),
       runAllProbes(),
       scanTacticHistoryRetention(),
+      import("@/lib/files").then(({ scanOrphanFileRetention }) =>
+        connectDB().then(() => scanOrphanFileRetention()).catch(() => null)
+      ),
     ]);
     const rollupReconciliation = await reconcileRollups.catch(() => null);
     for (const pr of probes) {
@@ -61,6 +65,7 @@ async function GET_handler(req: Request) {
     return NextResponse.json(
       {
         ok: !result.error, ...result, revisionRetention,
+        fileRetention: fileRetention || { outcome: "error" },
         rollupReconciliation: rollupReconciliation
           ? { minutes: rollupReconciliation.minutes, rows: rollupReconciliation.rows, pendingMinutes: rollupReconciliation.pendingMinutes, outcome: rollupReconciliation.outcome }
           : { outcome: "error" },

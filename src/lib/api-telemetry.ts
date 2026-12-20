@@ -33,6 +33,9 @@ export function withTelemetry(route: string, handler: Handler): Handler {
     const reqCtx = { reqId, route, startTime: start, spans: [] as Span[] };
     let status = 500;
     let res: Response;
+    // Exactly one logical request row is recorded per invocation, whether the
+    // handler returns or throws (IA-10) — a thrown 500 must appear in request
+    // and error-rate counters exactly like a returned one.
     try {
       res = await runWithRequestContext(reqCtx, () => handler(req, ctx));
       status = res.status;
@@ -46,6 +49,20 @@ export function withTelemetry(route: string, handler: Handler): Handler {
         route,
         reqId,
       });
+      const url = new URL(req.url);
+      bufferRequest({
+        ts: new Date(),
+        route,
+        method: req.method,
+        status,
+        durMs: performance.now() - start,
+        ok: false,
+        kind: "api",
+        reqId,
+        eventId: extractEventId(url),
+        category: classifyRequest(route),
+        spans: reqCtx.spans.length ? reqCtx.spans.slice(0, 40) : undefined,
+      } as Parameters<typeof bufferRequest>[0]);
       scheduleFlush();
       throw err; // preserve original behavior — telemetry never swallows app errors
     }

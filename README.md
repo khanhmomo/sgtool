@@ -1,5 +1,7 @@
 # Sportograf TL Tool
 
+Current release: **v2.2027.01** — see `docs/release-notes-v2.2027.01.md`.
+
 Independent web app for Sportograf Team Leaders — one place to prepare outdoor,
 HYROX and indoor fitness events, coordinate race-day operations and share the
 approved photographer briefing page. SGTool is not an official Sportograf

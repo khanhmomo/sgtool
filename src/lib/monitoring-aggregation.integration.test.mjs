@@ -158,28 +158,23 @@ suite("high-volume monitoring aggregation (isolated MongoDB)", () => {
     // this bound catches accidental raw-array materialization regressions.
     expect(elapsedMs).toBeLessThan(10_000);
   }, 30_000);
-  it("merges write-time upsert increments atomically without corrupting histogram shape", async () => {
-    // Regression for the upsert-corruption defect: histogram slots must merge
-    // atomically across repeated write-time increments, and the aggregation
-    // must read them regardless of whether rows came through the flush path
-    // (upserts) or reconciliation (recompute-replace).
-    const { computeMinuteIncrements, writeMinuteIncrements } = await import("./telemetry-rollup");
-    const { TelemetryMinute } = await import("./models");
+  it("reconciled histogram shape stays object-keyed and merges exactly across batches", async () => {
+    // Histogram slots are stored as object keys — positional array paths
+    // cannot upsert-merge — and the aggregation must read exact merged bins.
+    const { reconcileTelemetryMinutes } = await import("./telemetry-rollup");
+    const { TelemetryMinute, TelemetryRequest } = await import("./models");
     const minute = new Date(Math.floor(Date.now() / 60000) * 60000 - 5 * 60000);
-    const rows = (n, durMs) => Array.from({ length: n }, (_, i) => ({
-      ts: new Date(minute.getTime() + i * 100), route: "/api/writepath-probe", method: "GET",
-      status: 200, durMs, ok: true, kind: "api", category: "team-leader",
+    const rows = (n, durMs, off = 0) => Array.from({ length: n }, (_, i) => ({
+      ts: new Date(minute.getTime() + off + i * 100), route: "/api/writepath-probe", method: "GET",
+      status: 200, durMs, ok: true, kind: "api", category: "team-leader", env: telemetryEnv,
     }));
-    // three overlapping flushes in the same minute — the exact production pattern
-    await writeMinuteIncrements(computeMinuteIncrements(rows(5, 30)), telemetryEnv);
-    await writeMinuteIncrements(computeMinuteIncrements(rows(7, 40)), telemetryEnv);
-    await writeMinuteIncrements(computeMinuteIncrements(rows(3, 700)), telemetryEnv);
+    // three batches in the same minute — the production flush pattern
+    await TelemetryRequest.insertMany([...rows(5, 30), ...rows(7, 40, 2000), ...rows(3, 700, 4000)], { ordered: false });
+    await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 10, now: Date.now() + 3 * 60000 });
 
     const doc = await TelemetryMinute.findOne({ key: "/api/writepath-probe" }).lean();
     expect(doc).toBeTruthy();
     expect(doc.count).toBe(15);
-    // stored shape must be the object-keyed form — arrays would mean the
-    // corruption path is still possible
     expect(Array.isArray(doc.hist)).toBe(false);
     const histTotal = Object.values(doc.hist || {}).reduce((a, b) => a + b, 0);
     expect(histTotal).toBe(15);
@@ -194,27 +189,28 @@ suite("high-volume monitoring aggregation (isolated MongoDB)", () => {
   });
 
   it("reconciliation never recomputes minutes whose raw rows were diagnostically capped", async () => {
-    // When the diagnostic cap drops routine rows, raw data for that minute is
-    // incomplete by design. The write-time increments are the exact authority;
-    // recompute-replace must skip the minute instead of corrupting exact
-    // counts into sampled counts.
-    const { computeMinuteIncrements, writeMinuteIncrements, reconcileTelemetryMinutes } = await import("./telemetry-rollup");
+    // Legacy pre-release diagnostic sampling marked affected minutes
+    // rawIncomplete. Those write-time counters are permanently the best
+    // available truth — recompute must skip them instead of degrading exact
+    // counts into sample-derived ones.
+    const { reconcileTelemetryMinutes } = await import("./telemetry-rollup");
     const { TelemetryMinute, TelemetryRequest } = await import("./models");
     const minute = new Date(Math.floor(Date.now() / 60000) * 60000 - 10 * 60000);
     const rows = (n) => Array.from({ length: n }, (_, i) => ({
       ts: new Date(minute.getTime() + i * 50), route: "/api/capped-probe", method: "GET",
       status: 200, durMs: 30, ok: true, kind: "api", category: "team-leader",
     }));
-    // write-time path counted all 100 rows; only 30 survived the diagnostic cap
-    const incs = computeMinuteIncrements(rows(100));
-    for (const inc of incs) inc.rawIncomplete = true;
-    await writeMinuteIncrements(incs, telemetryEnv);
+    // legacy minute: exact count 100 preserved, only 30 raw rows retained
+    await TelemetryMinute.create({
+      env: telemetryEnv, minute, kind: "api", key: "/api/capped-probe", method: "GET",
+      category: "team-leader", count: 100, s2xx: 100, rawIncomplete: true,
+    });
     await TelemetryRequest.insertMany(rows(30).map((r) => ({ ...r, env: telemetryEnv })), { ordered: false });
 
     await reconcileTelemetryMinutes(telemetryEnv, { lookbackMinutes: 15, now: Date.now() + 3 * 60000 });
 
     const doc = await TelemetryMinute.findOne({ key: "/api/capped-probe" }).lean();
-    expect(doc.count).toBe(100); // exact write-time count survives — never degraded to the 30 retained rows
+    expect(doc.count).toBe(100); // never degraded to the 30 retained rows
 
     // control: an uncapped minute in the same window IS recomputed from raw
     const minute2 = new Date(minute.getTime() - 60000);
@@ -224,5 +220,6 @@ suite("high-volume monitoring aggregation (isolated MongoDB)", () => {
     const control = await TelemetryMinute.findOne({ key: "/api/control-probe", minute: minute2 }).lean();
     expect(control.count).toBe(4);
   });
+
 
 });

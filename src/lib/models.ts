@@ -11,7 +11,13 @@ const UserSchema = new Schema(
     image: { type: String, default: "" },
     role: { type: String, enum: ["admin", "team_leader"], default: "team_leader" },
     mustChangePassword: { type: Boolean, default: false },
+    // incremented on every password change/reset — JWTs issued at a lower
+    // version are invalid even when still cryptographically unexpired (IA-02)
+    passwordVersion: { type: Number, default: 0 },
     active: { type: Boolean, default: true },
+    // release versions whose What's New tour this account has acknowledged —
+    // keyed per version, so acknowledging one release never implies the next
+    releaseAcks: { type: [String], default: [] },
   },
   { timestamps: true }
 );
@@ -301,6 +307,25 @@ const TacticWriteLockSchema = new Schema(
 instrumentSchema(TacticWriteLockSchema);
 TacticWriteLockSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
+// ── Camera-check submission lock ───────────────────────────────────────────
+// One short-lived document per (event, photographer-acronym) serializes public
+// camera-check submissions. Without it, two concurrent requests both pass the
+// recent-submission cooldown check before either persists, double-spending
+// storage and AI analysis (IA-08). The lock expires even when the holder
+// crashes mid-analysis; expired locks are re-acquired directly.
+const CameraCheckLockSchema = new Schema(
+  {
+    source: { type: String, required: true },
+    acronym: { type: String, required: true },
+    token: { type: String, required: true },
+    expiresAt: { type: Date, required: true },
+  },
+  { timestamps: false }
+);
+instrumentSchema(CameraCheckLockSchema);
+CameraCheckLockSchema.index({ source: 1, acronym: 1 }, { unique: true });
+CameraCheckLockSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
 // ── Operational notes ─────────────────────────────────────────────────────
 // Private, append-oriented race-day facts recorded deliberately by authorized
 // TLs. They are event/day scoped and independent from system observations; a
@@ -396,6 +421,8 @@ export const TacticRevision =
   mongoose.models.TacticRevision || mongoose.model("TacticRevision", TacticRevisionSchema);
 export const TacticWriteLock =
   mongoose.models.TacticWriteLock || mongoose.model("TacticWriteLock", TacticWriteLockSchema);
+export const CameraCheckLock =
+  mongoose.models.CameraCheckLock || mongoose.model("CameraCheckLock", CameraCheckLockSchema);
 export const OperationalNote =
   mongoose.models.OperationalNote || mongoose.model("OperationalNote", OperationalNoteSchema);
 export const OperationalNoteCounter =
@@ -466,7 +493,7 @@ const TelemetryRequestSchema = new Schema(
     status: { type: Number, default: 0 },
     durMs: { type: Number, required: true },
     ok: { type: Boolean, default: true },
-    kind: { type: String, enum: ["api", "db"], required: true },
+    kind: { type: String, enum: ["api", "db", "stage"], required: true },
     bytes: { type: Number, default: 0 },
     op: { type: String, default: "" },
     env: { type: String, default: "" },
@@ -475,6 +502,11 @@ const TelemetryRequestSchema = new Schema(
     eventId: { type: String, default: "" },
     category: { type: String, default: "" }, // photographer / team-leader / admin / internal / cron / auth / other
     spans: [TelemetrySpanSchema],
+    // Server wall-clock insert time. Reconciliation uses it to detect rows
+    // that were persisted late for minutes already processed (thawed or
+    // retried writes) and schedule their repair — ts alone cannot distinguish
+    // a late write from an old one.
+    writtenAt: { type: Date, default: null },
   },
   { timestamps: false }
 );
@@ -488,6 +520,8 @@ TelemetryRequestSchema.index({ env: 1, kind: 1, ts: -1 });
 // timestamp scan across environments.
 TelemetryRequestSchema.index({ env: 1, ts: 1 });
 TelemetryRequestSchema.index({ kind: 1, category: 1, ts: -1 });
+// Straggler detection: rows inserted recently for already-processed minutes.
+TelemetryRequestSchema.index({ env: 1, writtenAt: 1 });
 
 // Pre-aggregated per-minute histogram buckets — the bounded monitoring source.
 // Written incrementally at telemetry flush time and repaired by reconciliation
@@ -498,7 +532,7 @@ const TelemetryMinuteSchema = new Schema(
   {
     env: { type: String, required: true },
     minute: { type: Date, required: true }, // minute-truncated bucket start
-    kind: { type: String, enum: ["api", "db"], required: true },
+    kind: { type: String, enum: ["api", "db", "stage"], required: true },
     key: { type: String, required: true },  // api: normalized route · db: operation name
     method: { type: String, default: "" },  // api only
     category: { type: String, default: "" }, // api only

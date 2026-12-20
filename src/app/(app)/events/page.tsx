@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Plus, CalendarDays } from "lucide-react";
-import { auth } from "@/auth";
+import { requireUser } from "@/auth";
 import { redirect } from "next/navigation";
 import { connectDB } from "@/lib/db";
 import { Event, User } from "@/lib/models";
@@ -15,18 +15,18 @@ export const dynamic = "force-dynamic";
 export default async function EventsPage(props: {
   searchParams: Promise<{ q?: string; status?: string; sort?: string; tl?: string }>;
 }) {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/login");
+  const user = await requireUser();
+  if (!user) redirect("/login");
   const { q = "", status = "", sort = "desc", tl = "" } = await props.searchParams;
 
   await connectDB();
-  const isAdmin = (session.user as { role?: string }).role === "admin";
+  const isAdmin = user.role === "admin";
 
   // Base scope: ownership (+ admin TL filter). Status is applied separately so
   // pill counts can reflect every status for the same scope/search.
   const scopeAnd: Record<string, unknown>[] = [];
   if (!isAdmin) {
-    scopeAnd.push({ $or: [{ ownerId: session.user.id }, { teamLeaders: session.user.id }] });
+    scopeAnd.push({ $or: [{ ownerId: user.id }, { teamLeaders: user.id }] });
   } else if (tl) {
     scopeAnd.push({ ownerId: tl });
   }

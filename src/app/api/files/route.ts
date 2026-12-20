@@ -42,6 +42,13 @@ async function POST_handler(req: Request) {
 
   await connectDB();
 
+  // A file belongs to exactly one parent — accepting both would let an
+  // unverified template reference ride along on a verified event (or the
+  // reverse), bypassing the parent authorization below.
+  if (eventId && templateId) {
+    return NextResponse.json({ error: "Attach the file to an event or a template, not both" }, { status: 400 });
+  }
+
   // Ownership check on the parent entity
   if (eventId) {
     // Owner, a co-leader (teamLeaders), or an admin may attach files to the event
@@ -67,7 +74,7 @@ async function POST_handler(req: Request) {
     const msg = e instanceof Error ? e.message : "upload failed";
     bufferRequest({
       ts: new Date(), route: "upload:/api/files", method: "POST", status: 422,
-      durMs: performance.now() - upStart, ok: false, kind: "api", eventId,
+      durMs: performance.now() - upStart, ok: false, kind: "stage" as never, eventId,
     });
     captureError({ message: msg, category: "upload", severity: "warning", route: "/api/files", eventId });
     return NextResponse.json(
@@ -77,7 +84,7 @@ async function POST_handler(req: Request) {
   }
   bufferRequest({
     ts: new Date(), route: "upload:/api/files", method: "POST", status: 201,
-    durMs: performance.now() - upStart, ok: true, kind: "api", eventId,
+    durMs: performance.now() - upStart, ok: true, kind: "stage" as never, eventId,
     bytes: file.size,
   } as Parameters<typeof bufferRequest>[0]);
 

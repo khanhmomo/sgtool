@@ -19,6 +19,7 @@ export interface AuthRecord {
   role: string;
   acronym: string;
   mustChangePassword: boolean;
+  passwordVersion?: number;
   at: number;
 }
 
@@ -62,7 +63,7 @@ export async function resolveAuthRecord(id: string, load: Loader): Promise<AuthR
         const doc = await load(id);
         const rec: AuthRecord = doc
           ? { ...doc, at: Date.now() }
-          : { active: false, role: "team_leader", acronym: "", mustChangePassword: false, at: Date.now() };
+          : { active: false, role: "team_leader", acronym: "", mustChangePassword: false, passwordVersion: 0, at: Date.now() };
         if (cache.size >= MAX_ENTRIES) {
           // oldest-entry eviction — bounded memory
           let oldestKey = "";
