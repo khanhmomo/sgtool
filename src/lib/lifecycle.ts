@@ -38,7 +38,13 @@ export interface LifecycleEventShape {
   course?: { legs?: { points?: { lat?: number; lng?: number }[]; coords?: { lat?: number; lng?: number }[] }[] } | null;
   photographers?: { acronym?: string; acronymAuto?: boolean }[];
   tacticPublished?: boolean;
-  tacticDays?: { date?: string; rows?: { photographer?: string }[]; published?: boolean }[];
+  tactic?: { photographer?: string }[];
+  tacticDays?: {
+    date?: string;
+    rows?: { photographer?: string }[];
+    categories?: { rows?: { photographer?: string }[] }[];
+    published?: boolean;
+  }[];
   hyrox?: { date?: string; note?: string; callTime?: string; published?: boolean; tactic?: { shifts?: { photographers?: string[]; ls?: string[] }[][] } }[] | null;
 }
 
@@ -164,7 +170,19 @@ export interface Requirement {
   detail: string;
 }
 
-const HYROX_TYPE_RE = /hyrox|fitness\s*indoor/i;
+const HYROX_SCHEMA_TYPE_RE = /hyrox/i;
+const INDOOR_TYPE_RE = /hyrox|fitness\s*indoor/i;
+
+/** Canonical HYROX rotation-schema classification. Fitness Indoor is indoor
+    for advisory applicability, but uses the outdoor-style row/day tactic editor. */
+export function isHyroxLifecycleEvent(type: string | undefined | null): boolean {
+  return HYROX_SCHEMA_TYPE_RE.test(type || "");
+}
+
+/** Indoor events never receive outdoor course/GPX advisories. */
+export function isIndoorLifecycleEvent(type: string | undefined | null): boolean {
+  return INDOOR_TYPE_RE.test(type || "");
+}
 
 type HxRow = { photographers?: string[]; ls?: string[] };
 
@@ -172,7 +190,7 @@ type HxRow = { photographers?: string[]; ls?: string[] };
 export function hyroxOperationalDays(e: LifecycleEventShape) {
   return (e.hyrox || []).filter((d) => {
     const rows = (d.tactic?.shifts || []).flatMap((g) => g || []);
-    return rows.some((r) => (r.photographers || []).some((x) => x.trim()) || (r.ls || []).some((x) => x.trim()))
+    return rows.some((r) => (r.photographers || []).some((x) => typeof x === "string" && x.trim()) || (r.ls || []).some((x) => typeof x === "string" && x.trim()))
       || !!(d.note || "").trim() || !!(d.callTime || "").trim();
   });
 }
@@ -180,7 +198,7 @@ export function hyroxOperationalDays(e: LifecycleEventShape) {
 export interface StaffingSummary { totalRows: number; assignedRows: number; opDays: number; publishedDays: number }
 
 export function staffingSummary(e: LifecycleEventShape): StaffingSummary {
-  const isHyrox = HYROX_TYPE_RE.test(e.type || "");
+  const isHyrox = isHyroxLifecycleEvent(e.type);
   let totalRows = 0, assignedRows = 0, opDays = 0, publishedDays = 0;
   if (isHyrox) {
     const days = hyroxOperationalDays(e);
@@ -189,7 +207,7 @@ export function staffingSummary(e: LifecycleEventShape): StaffingSummary {
     for (const day of days) {
       for (const row of (day.tactic?.shifts || []).flatMap((g) => g || []) as HxRow[]) {
         totalRows++;
-        if ((row.photographers || []).some((x) => x.trim()) || (row.ls || []).some((x) => x.trim())) assignedRows++;
+        if ((row.photographers || []).some((x) => typeof x === "string" && x.trim()) || (row.ls || []).some((x) => typeof x === "string" && x.trim())) assignedRows++;
       }
     }
   } else {
@@ -197,9 +215,26 @@ export function staffingSummary(e: LifecycleEventShape): StaffingSummary {
     opDays = days.length;
     publishedDays = days.filter((d) => !!d.published).length;
     for (const day of days) {
-      for (const row of day.rows || []) {
+      const rows = [
+        ...(day.rows || []),
+        ...(day.categories || []).flatMap((c) => c.rows || []),
+      ];
+      for (const row of rows) {
         totalRows++;
-        if ((row.photographer || "").trim()) assignedRows++;
+        if (typeof row.photographer === "string" && row.photographer.trim()) assignedRows++;
+      }
+    }
+    // Legacy/single-day outdoor tactics live in the flat `tactic` array rather
+    // than tacticDays. They are real assignments and must count toward the same
+    // canonical staffing requirement; when tacticDays exist they are authoritative
+    // and the flat array is only leftover seed data, so it is not double-counted.
+    if (!days.length) {
+      const rows = e.tactic || [];
+      if (rows.length) opDays = 1;
+      if (e.tacticPublished) publishedDays = opDays;
+      for (const row of rows) {
+        totalRows++;
+        if (typeof row.photographer === "string" && row.photographer.trim()) assignedRows++;
       }
     }
   }
@@ -208,7 +243,7 @@ export function staffingSummary(e: LifecycleEventShape): StaffingSummary {
 
 export function isTacticPublished(e: LifecycleEventShape, s?: StaffingSummary): boolean {
   const st = s || staffingSummary(e);
-  if (HYROX_TYPE_RE.test(e.type || "")) return st.opDays > 0 && st.publishedDays === st.opDays;
+  if (isHyroxLifecycleEvent(e.type)) return st.opDays > 0 && st.publishedDays === st.opDays;
   return !!(e.tacticPublished || st.publishedDays > 0);
 }
 
@@ -222,12 +257,20 @@ export function isTacticPublished(e: LifecycleEventShape, s?: StaffingSummary): 
  *   course / gpx_positions (outdoor only), location
  */
 export function readinessChecklist(e: LifecycleEventShape): Requirement[] {
-  const outdoor = !HYROX_TYPE_RE.test(e.type || "");
+  const outdoor = !isIndoorLifecycleEvent(e.type);
+  const isHyrox = isHyroxLifecycleEvent(e.type);
   const st = staffingSummary(e);
   const photogs = (e.photographers || []).filter((p) => !p.acronymAuto).length;
   const published = isTacticPublished(e, st);
   const hasCourse = !!(e.course?.legs?.length);
   const hasPositions = (e.positions || []).length > 0;
+  const publicationDetail = !isHyrox
+    ? (published ? "Tactic published — photographers can see assignments" : "Tactic not published — photographers would see nothing")
+    : published
+      ? `All ${st.opDays} operational day${st.opDays === 1 ? "" : "s"} published`
+      : st.opDays > 0
+        ? `${st.opDays - st.publishedDays} of ${st.opDays} operational days unpublished`
+        : "No operational tactic day exists to publish";
 
   return [
     {
@@ -252,7 +295,7 @@ export function readinessChecklist(e: LifecycleEventShape): Requirement[] {
     {
       key: "tactic_published", label: "Tactic published", applicable: true, blocking: true,
       met: published,
-      detail: published ? "Tactic published — photographers can see assignments" : "Tactic not published — photographers would see nothing",
+      detail: publicationDetail,
     },
     {
       key: "course", label: "Course information available", applicable: outdoor, blocking: false,

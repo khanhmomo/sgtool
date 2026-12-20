@@ -9,11 +9,17 @@
  */
 import { after, NextResponse } from "next/server";
 import { bufferRum, captureError, flushTelemetry } from "@/lib/telemetry";
+import { clientIp, rateLimit } from "@/lib/rate-limit";
 
 const VALID_TYPES = new Set(["web-vital", "navigation", "js-error", "resource-error"]);
 const MAX_VALUE = 120000; // anything above 2 minutes is a broken measurement
 
 export async function POST(req: Request) {
+  // Write-only endpoint: limiting cannot leak data and a rejected beacon only
+  // reduces monitoring volume. It bounds abuse of the Mongo-backed ingestion path.
+  if (!rateLimit(`rum:${clientIp(req)}`, 120, 60_000)) {
+    return NextResponse.json({ ok: false }, { status: 429 });
+  }
   let body: Record<string, unknown>;
   try {
     body = await req.json();

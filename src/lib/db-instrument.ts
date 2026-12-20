@@ -24,18 +24,28 @@ function record(coll: string | undefined, op: string, startVal: number, err?: un
     if (!coll || coll.startsWith(TELEMETRY_PREFIX)) return;
     const durMs = performance.now() - startVal;
     const reqCtx = getRequestContext();
-    bufferDbOp({
-      ts: new Date(),
-      route: `db:${coll}.${op}`,
-      method: op,
-      status: err ? 500 : 200,
-      durMs,
-      ok: !err,
-      kind: "db",
-      op: `${coll}.${op}`,
-      reqId: reqCtx?.reqId,
-    } as Parameters<typeof bufferDbOp>[0]);
-    if (reqCtx) recordSpan("db", `${coll}.${op}`, performance.now() - durMs - reqCtx.startTime, durMs, !!err);
+    const spanRecorded = reqCtx
+      ? recordSpan("db", `${coll}.${op}`, performance.now() - durMs - reqCtx.startTime, durMs, !!err)
+      : false;
+    // Request-scoped operations live in the parent API sample's waterfall.
+    // Writing each of them again as an independent telemetry row multiplies
+    // collection/index writes several-fold under load. A standalone row is
+    // still emitted for truly uncorrelated work (cron/background execution)
+    // and as a lossless fallback when the bounded waterfall is full.
+    if (!spanRecorded) {
+      bufferDbOp({
+        ts: new Date(),
+        route: `db:${coll}.${op}`,
+        method: op,
+        status: err ? 500 : 200,
+        durMs,
+        ok: !err,
+        kind: "db",
+        op: `${coll}.${op}`,
+        reqId: reqCtx?.reqId || "",
+        ...(reqCtx ? { category: "span-overflow" } : {}),
+      } as Parameters<typeof bufferDbOp>[0]);
+    }
     if (err) {
       captureError({
         message: err instanceof Error ? err.message : String(err),

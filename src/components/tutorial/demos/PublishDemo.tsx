@@ -8,14 +8,14 @@ import { AcronymChip } from "@/components/tutorial/visuals";
    toggling file visibility instantly updates the simulated photographer page. */
 
 const INITIAL_TABS = [
-  { id: "sat", label: "Nov 14", published: false, rows: [["Swim In", "MJD", "05:45"], ["Finish Line", "PTH", "09:00"]] },
-  { id: "sun", label: "Nov 15", published: false, rows: [["Bike Out", "AKT", "06:30"], ["Finish Line", "MJD", "10:15"]] },
+  { id: "sat", label: "Nov 14", published: false, rows: [["Swim In", "TUT", "05:45"], ["Finish Line", "REF", "09:00"]] },
+  { id: "sun", label: "Nov 15", published: false, rows: [["Bike Out", "SYN", "06:30"], ["Finish Line", "TUT", "10:15"]] },
 ];
 
 const INITIAL_FILES = [
   { id: "f1", name: "Course_map_2026.pdf", kind: "pdf", visible: false },
   { id: "f2", name: "venue_parking.jpg", kind: "img", visible: false },
-  { id: "f3", name: "internal_budget.xlsx", kind: "doc", visible: false },
+  { id: "f3", name: "media-access-plan.pdf", kind: "pdf", visible: false },
 ];
 
 export default function PublishDemo() {

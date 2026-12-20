@@ -9,7 +9,7 @@
  */
 import { after } from "next/server";
 import { NextResponse } from "next/server";
-import { bufferRequest, captureError, flushTelemetry, REQUEST_SAMPLE_RATE } from "./telemetry";
+import { bufferRequest, captureError, flushTelemetry } from "./telemetry";
 import { runWithRequestContext, getRequestContext, classifyRequest, type Span } from "./request-context";
 
 let reqCounter = 0;
@@ -60,7 +60,7 @@ export function withTelemetry(route: string, handler: Handler): Handler {
         reqId,
       });
     }
-    if (Math.random() < REQUEST_SAMPLE_RATE) {
+    {
       const url = new URL(req.url);
       const spans = getRequestContext()?.spans || reqCtx.spans;
       bufferRequest({
@@ -81,6 +81,71 @@ export function withTelemetry(route: string, handler: Handler): Handler {
     scheduleFlush();
     return res;
   };
+}
+
+
+function controlFlowStatus(err: unknown): number | null {
+  const digest = (err as { digest?: unknown })?.digest;
+  if (typeof digest !== "string") return null;
+  if (digest.startsWith("NEXT_HTTP_ERROR_FALLBACK;")) {
+    const status = Number(digest.split(";").pop());
+    return Number.isInteger(status) ? status : 404;
+  }
+  if (digest.startsWith("NEXT_REDIRECT")) {
+    // Redirect digests end with a trailing semicolon after the status.
+    const parts = digest.split(";").filter(Boolean);
+    const status = Number(parts[parts.length - 1]);
+    return Number.isInteger(status) && status >= 300 ? status : 307;
+  }
+  return null;
+}
+
+/**
+ * Measure a dynamic server-rendered page's auth/data-loading phase as one
+ * logical request and correlate its database middleware spans. API routes use
+ * withTelemetry above; pages do not have a Response object, so Next
+ * control-flow throws (notFound/redirect) are translated to their real HTTP
+ * statuses and rethrown unchanged. Streaming serialization time outside the
+ * server component body is not claimed by this measurement.
+ */
+export async function withPageTelemetry<T>(route: string, handler: () => Promise<T>): Promise<T> {
+  const start = performance.now();
+  const reqId = newRequestId();
+  const reqCtx = { reqId, route, startTime: start, spans: [] as Span[] };
+  let status = 200;
+  try {
+    return await runWithRequestContext(reqCtx, handler);
+  } catch (err) {
+    status = controlFlowStatus(err) ?? 500;
+    if (status >= 500) {
+      captureError({
+        message: err instanceof Error ? err.message : String(err),
+        stack: err instanceof Error ? err.stack : undefined,
+        category: "api",
+        severity: "error",
+        route,
+        reqId,
+      });
+    }
+    throw err;
+  } finally {
+    const durMs = performance.now() - start;
+    {
+      bufferRequest({
+        ts: new Date(),
+        route,
+        method: "GET",
+        status,
+        durMs,
+        ok: status < 500,
+        kind: "api",
+        reqId,
+        category: classifyRequest(route),
+        spans: reqCtx.spans.length ? reqCtx.spans.slice(0, 40) : undefined,
+      } as Parameters<typeof bufferRequest>[0]);
+    }
+    scheduleFlush();
+  }
 }
 
 function extractEventId(url: URL): string {

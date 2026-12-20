@@ -251,7 +251,7 @@ export async function getAdminDashboardData(filters: DashFilters): Promise<Dashb
   //   - positions reads lat/lng + length only
   //   - photographers counts non-acronymAuto entries — a missing field counts
   //     as non-auto either way
-  //   - readiness/staffing read only the projected hyrox/tacticDays subfields
+  //   - readiness/staffing read only the projected hyrox/tacticDays/legacy-tactic subfields
   const eventDocs = () =>
     Event.aggregate([
       { $match: eventFilter },
@@ -262,8 +262,10 @@ export async function getAdminDashboardData(filters: DashFilters): Promise<Dashb
           shareSlug: 1, tacticPublished: 1, locationLogs: 1, createdAt: 1,
           "photographers.acronymAuto": 1, "photographers.acronym": 1, "photographers.name": 1,
           "positions.lat": 1, "positions.lng": 1,
+          "tactic.photographer": 1,
           "tacticDays.date": 1, "tacticDays.label": 1, "tacticDays.published": 1,
           "tacticDays.rows.photographer": 1,
+          "tacticDays.categories.rows.photographer": 1,
           "hyrox.date": 1, "hyrox.note": 1, "hyrox.callTime": 1, "hyrox.published": 1,
           "hyrox.tactic.shifts.photographers": 1, "hyrox.tactic.shifts.ls": 1,
           hasCourse: { $gt: [{ $size: { $ifNull: ["$course.legs", []] } }, 0] },

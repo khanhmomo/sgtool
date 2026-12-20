@@ -3,116 +3,132 @@
     "w": 2560,
     "h": 783
   },
-  "briefing": {
+  "briefing-panel": {
     "w": 2560,
-    "h": 1744
+    "h": 1548
   },
   "camera-check-photographer": {
-    "w": 2560,
+    "w": 2120,
     "h": 1800
   },
-  "camera-check-tab": {
+  "camera-check-tab-panel": {
     "w": 2560,
-    "h": 1009
+    "h": 833
   },
-  "checklist": {
+  "checklist-panel": {
     "w": 2560,
-    "h": 1333
+    "h": 1156
   },
-  "course": {
-    "w": 2560,
-    "h": 1994
+  "conflict-recovery": {
+    "w": 1280,
+    "h": 720
   },
-  "dashboard": {
-    "w": 2560,
-    "h": 1660
+  "course-export": {
+    "w": 1440,
+    "h": 900
+  },
+  "course-map": {
+    "w": 1440,
+    "h": 900
+  },
+  "duplicate-event": {
+    "w": 1440,
+    "h": 900
   },
   "event-new": {
     "w": 2560,
     "h": 1407
   },
-  "events-list": {
+  "files-panel": {
     "w": 2560,
-    "h": 825
+    "h": 1018
   },
-  "files": {
-    "w": 2560,
-    "h": 1057
+  "gpx-audit-log": {
+    "w": 1118,
+    "h": 144
   },
-  "hyrox-analysis": {
-    "w": 2560,
-    "h": 2080
-  },
-  "hyrox-break-edit": {
-    "w": 1536,
-    "h": 704
+  "history-comparison": {
+    "w": 1280,
+    "h": 720
   },
   "hyrox-breaks": {
-    "w": 1952,
-    "h": 192
+    "w": 1440,
+    "h": 190
   },
-  "hyrox-lower": {
-    "w": 2560,
-    "h": 1800
+  "hyrox-jumper-picker": {
+    "w": 480,
+    "h": 828
+  },
+  "hyrox-jumper-pool": {
+    "w": 480,
+    "h": 466
   },
   "hyrox-shift1": {
-    "w": 1952,
-    "h": 1530
+    "w": 1440,
+    "h": 1527
   },
   "hyrox-switch": {
-    "w": 1952,
-    "h": 500
-  },
-  "hyrox-tactic": {
-    "w": 2560,
-    "h": 4548
-  },
-  "info-venue": {
-    "w": 2560,
-    "h": 2950
-  },
-  "photographer-view-tactic": {
-    "w": 2560,
-    "h": 1800
-  },
-  "photographer-view-top": {
-    "w": 2560,
-    "h": 1800
-  },
-  "search": {
     "w": 1440,
-    "h": 340
+    "h": 493
   },
-  "sendgpx-gate": {
-    "w": 825,
-    "h": 513
+  "info-venue-panel": {
+    "w": 2280,
+    "h": 3887
   },
-  "sendgpx-type": {
-    "w": 825,
-    "h": 645
+  "operations": {
+    "w": 1440,
+    "h": 900
   },
-  "settings": {
+  "position-controls": {
+    "w": 1440,
+    "h": 410
+  },
+  "position-review": {
+    "w": 1440,
+    "h": 900
+  },
+  "readiness": {
+    "w": 1280,
+    "h": 720
+  },
+  "rotation-configure-modal": {
+    "w": 1280,
+    "h": 830
+  },
+  "rotation-review-modal": {
+    "w": 1280,
+    "h": 830
+  },
+  "sendgpx-automatic-modal": {
+    "w": 420,
+    "h": 400
+  },
+  "sendgpx-confirm-modal": {
+    "w": 420,
+    "h": 400
+  },
+  "settings-panel": {
     "w": 2560,
-    "h": 2376
+    "h": 2215
   },
-  "tactic-outdoor-day2": {
+  "tactic-issues": {
+    "w": 1440,
+    "h": 900
+  },
+  "tactic-outdoor-panel": {
     "w": 2560,
-    "h": 1962
+    "h": 1978
   },
   "tactic-outdoor-table": {
     "w": 2236,
-    "h": 754
+    "h": 753
   },
-  "tactic-outdoor": {
+  "team-panel": {
     "w": 2560,
-    "h": 2174
+    "h": 1124
   },
-  "team": {
-    "w": 2560,
-    "h": 1301
-  },
-  "workspace-tabbar": {
-    "w": 3104,
-    "h": 98
+  "workspace-tabbar-current": {
+    "w": 1440,
+    "h": 62
   }
 }

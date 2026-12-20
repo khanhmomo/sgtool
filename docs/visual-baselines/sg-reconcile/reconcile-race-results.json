@@ -1,0 +1,39 @@
+{
+  "at": "2026-12-20T05:48:56.708Z",
+  "results": [
+    {
+      "name": "H-A passive workspace adopts remote edit without refresh",
+      "ok": false,
+      "error": "locator.waitFor: Timeout 14000ms exceeded."
+    },
+    {
+      "name": "H-F same-scope simultaneous race: one winner, loser informed, zero silent loss (3 rounds)",
+      "ok": true,
+      "details": {
+        "outcomes": [
+          {
+            "round": 0,
+            "tutIn": false,
+            "synIn": true,
+            "conflictA": true,
+            "conflictB": false
+          },
+          {
+            "round": 1,
+            "tutIn": false,
+            "synIn": true,
+            "conflictA": true,
+            "conflictB": false
+          },
+          {
+            "round": 2,
+            "tutIn": true,
+            "synIn": false,
+            "conflictA": false,
+            "conflictB": true
+          }
+        ]
+      }
+    }
+  ]
+}

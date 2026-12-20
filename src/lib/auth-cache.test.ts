@@ -1,9 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { resolveAuthRecord, invalidateAuthCache, authCacheSize } from "./auth-cache";
 
 const activeDoc = { active: true, role: "admin", acronym: "AAA", mustChangePassword: false };
 
 describe("auth-cache — JWT revocation layer", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("caches within TTL — at most one load per user per window", async () => {
     let loads = 0;
     const load = async () => { loads++; return { ...activeDoc }; };
@@ -67,7 +69,9 @@ describe("auth-cache — JWT revocation layer", () => {
     expect(results.every((r) => r.active)).toBe(true);
   });
 
-  it("DB failure serves stale cache rather than failing open or closed spuriously", async () => {
+  it("DB failure serves an expired stale cache entry when one exists", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-18T12:00:00Z"));
     let fail = false;
     const load = async () => {
       if (fail) throw new Error("db down");
@@ -75,11 +79,14 @@ describe("auth-cache — JWT revocation layer", () => {
     };
     const id = "u" + Math.random();
     await resolveAuthRecord(id, load);
-    invalidateAuthCache(id); // force re-resolution path while keeping a stale copy? — invalidation drops it; use TTL expiry instead
-    // repopulate then expire by manipulating: simplest — resolve fresh id, then flip fail and invalidate twice
+    vi.setSystemTime(new Date("2026-12-18T12:01:01Z"));
     fail = true;
-    // cache was cleared by invalidate → lookup must propagate the error (fail closed)
-    await expect(resolveAuthRecord(id, load)).rejects.toThrow("db down");
+    await expect(resolveAuthRecord(id, load)).resolves.toMatchObject({ active: true, role: "admin" });
+  });
+
+  it("DB failure with no cached entry propagates instead of failing open", async () => {
+    const load = async () => { throw new Error("db down"); };
+    await expect(resolveAuthRecord("u" + Math.random(), load)).rejects.toThrow("db down");
   });
 
   it("invalidateAuthCache() without id clears everything", async () => {

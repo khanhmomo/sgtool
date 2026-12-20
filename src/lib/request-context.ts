@@ -42,11 +42,13 @@ export function getRequestContext(): RequestContext | undefined {
   return als.getStore();
 }
 
-/** Record a span into the current request context, if one exists. */
-export function recordSpan(kind: Span["kind"], name: string, startOffsetMs: number, durMs: number, error?: boolean) {
+/** Record a span into the current request context. Returns false when the
+ * bounded waterfall is already full so callers can choose a lossless fallback. */
+export function recordSpan(kind: Span["kind"], name: string, startOffsetMs: number, durMs: number, error?: boolean): boolean {
   const ctx = als.getStore();
-  if (!ctx || ctx.spans.length >= MAX_SPANS) return;
+  if (!ctx || ctx.spans.length >= MAX_SPANS) return false;
   ctx.spans.push({ kind, name, startOffsetMs, durMs: Math.round(durMs * 100) / 100, error });
+  return true;
 }
 
 /**
@@ -88,8 +90,9 @@ export function classifyRequest(route: string): RequestCategory {
   if (route.startsWith("/api/cron")) return "cron";
   if (route.startsWith("/api/telemetry")) return "internal";
   if (route.startsWith("/api/admin")) return "admin";
-  if (route.startsWith("/api/public") || route.startsWith("/api/e/")) return "photographer";
+  if (route.startsWith("/api/public") || route.startsWith("/api/e/") || route.startsWith("/e/")) return "photographer";
   if (route.startsWith("/api/auth") || route === "/api/register") return "auth";
+  if (route.startsWith("/events/") || route.startsWith("/dashboard")) return "team-leader";
   if (route.startsWith("upload:")) return "team-leader";
   if (route.startsWith("/api/")) return "team-leader";
   return "other";

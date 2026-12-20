@@ -20,10 +20,11 @@ async function POST_handler(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
 
   // Abuse damping: each submission costs storage + up to 5 AI analyses.
-  // Per-IP limit plus a hard body-size precheck before buffering multipart.
-  if (!rateLimit(`cc:${clientIp(req)}`, 10, 60 * 60 * 1000)) {
-    return NextResponse.json({ error: "Too many submissions — please try again later" }, { status: 429 });
-  }
+  // Venue teams often share one NAT/public IP, so a fixed small per-IP quota
+  // false-positive-blocks exactly the legitimate race-morning burst it is
+  // meant to protect. Load the roster first and scale the per-event allowance
+  // to the roster: initial submission plus two correction retries per person.
+  // This remains bounded abuse damping, not a hard security boundary.
   const contentLength = Number(req.headers.get("content-length") || 0);
   if (contentLength > 90 * 1024 * 1024) {
     return NextResponse.json({ error: "Upload too large" }, { status: 413 });
@@ -31,6 +32,16 @@ async function POST_handler(req: Request, ctx: Ctx) {
 
   if (!process.env.GEMINI_API_KEY) {
     return NextResponse.json({ error: "Camera check is temporarily unavailable" }, { status: 500 });
+  }
+
+  await connectDB();
+  const event = await Event.findOne({ shareSlug: slug });
+  if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
+
+  const rosterSize = Array.isArray(event.photographers) ? event.photographers.length : 0;
+  const eventIpLimit = Math.min(360, Math.max(10, rosterSize * 3));
+  if (!rateLimit(`cc:${clientIp(req)}:${slug}`, eventIpLimit, 60 * 60 * 1000)) {
+    return NextResponse.json({ error: "Too many submissions — please try again later" }, { status: 429 });
   }
 
   const form = await req.formData().catch(() => null);
@@ -43,10 +54,6 @@ async function POST_handler(req: Request, ctx: Ctx) {
   if (!cameraCount || cameraCount < 1 || cameraCount > 5) {
     return NextResponse.json({ error: "1–5 cameras required" }, { status: 400 });
   }
-
-  await connectDB();
-  const event = await Event.findOne({ shareSlug: slug });
-  if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
 
   // Acronym must match a roster member — otherwise the TL can't link the submission
   const roster = (event.photographers || []) as { id: string; acronym?: string; acronymAuto?: boolean }[];

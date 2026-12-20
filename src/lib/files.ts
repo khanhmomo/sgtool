@@ -2,7 +2,7 @@ import path from "path";
 import { promises as fs } from "fs";
 import { Event, FileDoc, Template } from "@/lib/models";
 
-/** Delete one FileDoc's stored object (blob or local disk). */
+/** Delete one FileDoc's stored object (R2 or local dev disk). */
 export async function removeStoredObject(url: string) {
   try {
     const { r2KeyFromUrl, r2Delete } = await import("@/lib/storage");
@@ -18,7 +18,7 @@ export async function removeStoredObject(url: string) {
 }
 
 /**
- * Delete every FileDoc attached to an event — stored objects (blob/local)
+ * Delete every FileDoc attached to an event — stored objects (R2/local)
  * plus metadata. Call after the event itself is deleted.
  */
 export async function deleteEventFiles(eventId: string): Promise<number> {

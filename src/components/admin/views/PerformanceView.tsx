@@ -42,7 +42,7 @@ export default function PerformanceView({ mon }: { mon: Mon }) {
       {/* ═══ API PERFORMANCE ═══ */}
       <h2 className="col-span-full mt-1 text-sm font-semibold text-slate-800">API performance</h2>
 
-      <Panel title="Latency percentiles" subtitle={`p50 / p95 · ${data.range}`} className="lg:col-span-1">
+      <Panel title="Latency percentiles" subtitle={`p50 / p95 · ${data.range} · server-side approximation`} className="lg:col-span-1">
         <div className="mb-1.5 grid grid-cols-4 gap-1.5">
           <MiniStat label="p50" value={fmtMs(data.api.p50)} />
           <MiniStat label="p95" value={fmtMs(data.api.p95)} tone={data.api.p95 > 3000 ? "text-red-600" : data.api.p95 > 1000 ? "text-amber-600" : undefined} />
@@ -182,7 +182,7 @@ export default function PerformanceView({ mon }: { mon: Mon }) {
       {/* ═══ DATABASE PERFORMANCE ═══ */}
       <h2 className="col-span-full mt-2 text-sm font-semibold text-slate-800">Database performance</h2>
 
-      <Panel title="Query latency" subtitle="driver-measured round trips incl. network">
+      <Panel title="Query latency" subtitle="driver-measured round trips · server-side approximation">
         <div className="mb-1.5 grid grid-cols-4 gap-1.5">
           <MiniStat label="p50" value={fmtMs(data.db.p50)} />
           <MiniStat label="p95" value={fmtMs(data.db.p95)} tone={data.db.p95 > 2000 ? "text-red-600" : data.db.p95 > 800 ? "text-amber-600" : undefined} />

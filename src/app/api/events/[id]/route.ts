@@ -5,9 +5,15 @@ import { requireUser } from "@/auth";
 import { serializeEvent } from "@/lib/serialize";
 import { deleteEventFiles } from "@/lib/files";
 import { logActivity } from "@/lib/activity";
-import { reconcileEventById } from "@/lib/lifecycle-engine";
+import { reconcileLoadedEvent } from "@/lib/lifecycle-engine";
 import { invalidateDashboardCache } from "@/app/api/admin/dashboard/route";
 import { withTelemetry } from "@/lib/api-telemetry";
+import {
+  applyProtectedTacticWrite,
+  hasProtectedTacticWrite,
+  TacticWriteInputError,
+} from "@/lib/tactic-write";
+import { SnapshotTooLargeError } from "@/lib/tactic-revisions";
 
 // Whitelisted top-level fields that PATCH may update.
 const PATCHABLE = new Set([
@@ -20,23 +26,46 @@ const PATCHABLE = new Set([
 
 type Ctx = { params: Promise<{ id: string }> };
 
-async function ownedEvent(id: string, user: { id: string; role?: string }) {
-  await connectDB();
+function ownedEventFilter(id: string, user: { id: string; role?: string }) {
   const filter: Record<string, unknown> = { _id: id };
   if (user.role !== "admin") {
     // creator or any added team leader gets full access
     filter.$or = [{ ownerId: user.id }, { teamLeaders: user.id }];
   }
-  return Event.findOne(filter);
+  return filter;
 }
 
-async function GET_handler(_req: Request, ctx: Ctx) {
+async function ownedEvent(id: string, user: { id: string; role?: string }) {
+  await connectDB();
+  return Event.findOne(ownedEventFilter(id, user));
+}
+
+async function GET_handler(req: Request, ctx: Ctx) {
   const user = await requireUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await ctx.params;
+
+  // Live polling first asks for this tiny revision probe. It uses the same
+  // authorization filter but avoids transferring/parsing the complete embedded
+  // event document when nothing changed.
+  if (new URL(req.url).searchParams.get("probe") === "1") {
+    await connectDB();
+    const revision = await Event.findOne(ownedEventFilter(id, user)).select("_id updatedAt course.updatedAt course.fileName").lean();
+    if (!revision) return NextResponse.json({ error: "Event not found" }, { status: 404 });
+    const course = (revision as { course?: { updatedAt?: string; fileName?: string } | null }).course || null;
+    return NextResponse.json({
+      updatedAt: revision.updatedAt ? new Date(revision.updatedAt).toISOString() : "",
+      hasCourse: !!course,
+      courseUpdatedAt: course?.updatedAt || "",
+      courseFileName: course?.fileName || "",
+    });
+  }
+
   const event = await ownedEvent(id, user);
   if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
-  return NextResponse.json({ event: serializeEvent(event) });
+  return NextResponse.json({
+    event: serializeEvent(event, { includeCourse: new URL(req.url).searchParams.get("course") !== "0" }),
+  });
 }
 
 async function PATCH_handler(req: Request, ctx: Ctx) {
@@ -50,6 +79,11 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
+
+  // Course geometry is normally omitted from workspace PATCH responses; an
+  // actual course mutation remains full so the editing client receives the
+  // authoritative object it just wrote.
+  const includeCourse = new URL(req.url).searchParams.get("course") !== "0" || body.course !== undefined;
 
   // Acronym is the person identifier across the whole system (tactic assignments
   // use it as their stored value) — a photographer without one can never be
@@ -101,41 +135,39 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
     transferTarget = tl;
   }
 
-  // Concurrent-edit-safe persistence — no version checks anywhere:
-  // - Plain fields go in as a targeted atomic `$set` — two editors patching
-  //   DIFFERENT fields never collide; Mongo serializes writes at the document level.
-  // - Per-day merged fields (hyrox, tacticDays) are written per array element with
-  //   arrayFilters: only the days the client actually CHANGED are touched. Edits
-  //   to different days are fully conflict-free; same-day edits become atomic
-  //   last-write-wins at the Mongo level. Unchanged days are never rewritten, so
-  //   a stale client can't clobber fresher data.
-  const tacticDayKey = (d: Record<string, unknown>) =>
-    (d.label ? `|${d.label}` : `${d.date || ""}|`);
+  // Plain fields use targeted atomic `$set` writes. Tactic scopes are handled
+  // by the SG-02 protected writer: per-event serialization, scoped optimistic
+  // concurrency, bounded revision checkpoints and idempotent mutation ids.
   const fresh = () => ownedEvent(id, user);
 
-  const event = await fresh();
-  if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
-  // Keys handled specially below — never copy verbatim in the generic loop
+  const hasProtectedWrite = hasProtectedTacticWrite(body);
+  const wantsResume = body.statusMode === "auto";
+  // Protected tactic-only writes are reread/merged inside their serialized
+  // writer. Do not perform a second full-event read here unless lifecycle or
+  // ownership logic genuinely needs the pre-write state.
+  const needsPreWriteEvent =
+    !hasProtectedWrite || wantsResume || body.status !== undefined || !!transferTarget;
+  const event = needsPreWriteEvent ? await fresh() : null;
+  if (needsPreWriteEvent && !event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
+  // Keys handled specially below — never copy verbatim in the generic loop.
+  // Tactic content/publication is excluded because the protected writer owns it.
   const skipKeys = new Set([
     "bestofUrl", "ownerId", "statusMode", "statusOverrideReason",
     "statusOverrideBy", "statusOverrideByAcronym", "statusOverrideAt",
     "lifecycleFlag", "lifecycleEvaluatedAt",
+    "tactic", "tacticPublished", "tacticDays", "hyrox",
   ]);
   const set: Record<string, unknown> = {};
   if (hasBestof) set.bestof = bestof;
-  const arrayFilters: Record<string, unknown>[] = [];
-  const pushes: { field: string; days: Record<string, unknown>[]; keyOf: (d: Record<string, unknown>) => string }[] = [];
-  const pulls: { field: string; keys: string[]; key: (d: Record<string, unknown>) => string }[] = [];
 
   // ── lifecycle: manual override / resume-automatic ──
-  const wantsResume = body.statusMode === "auto";
-  const statusChange = body.status !== undefined && body.status !== event.status;
+  const statusChange = body.status !== undefined && body.status !== event?.status;
   // Optimistic concurrency on deliberate status changes: the client sends the
   // status it rendered. A mismatch means the engine (or a teammate) moved the
   // status since — reverting it silently would pin a stale human decision over
   // a fresher one. Reject so the client re-renders the truth.
   if (statusChange && !wantsResume) {
-    if (body.baseStatus === undefined || body.baseStatus !== event.status) {
+    if (body.baseStatus === undefined || body.baseStatus !== event?.status) {
       return NextResponse.json(
         { error: "This event's status changed since you loaded it — review the current status before overriding.", conflict: true },
         { status: 409 }
@@ -166,7 +198,7 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
   }
   if (transferTarget) {
     // Ownership transfer: owner or admin may reassign the event to another Team Leader
-    const isOwner = String(event.ownerId) === String(user.id);
+    const isOwner = String(event?.ownerId || "") === String(user.id);
     if (user.role !== "admin" && !isOwner) {
       return NextResponse.json({ error: "Only the owner or an admin can transfer event ownership." }, { status: 403 });
     }
@@ -174,74 +206,10 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
     set.ownerAcronym = transferTarget.acronym || "";
   }
 
-  /** Plan per-day array writes for one merged field, mirroring mergeDayList semantics:
-   *  changed days → replace that array element; days only the client has → push;
-   *  days the client deleted → pull. Everything else is left untouched. */
-  function planDayMerge(
-    field: "hyrox" | "tacticDays",
-    current: Record<string, unknown>[],
-    incoming: Record<string, unknown>[],
-    changed: Set<string>,
-    baseKeys: Set<string>,
-    key: (d: Record<string, unknown>) => string
-  ) {
-    const curKeys = new Set(current.map(key));
-    const inKeys = new Set(incoming.map(key));
-    let fi = 0;
-    for (const d of incoming) {
-      const k = key(d);
-      if (!changed.has(k)) continue; // unchanged — never write, server's version wins
-      if (curKeys.has(k)) {
-        const fid = `${field}${fi++}`;
-        set[`${field}.$[${fid}]`] = d;
-        arrayFilters.push({ [`${fid}.${field === "hyrox" ? "date" : "__k"}`]: k });
-      }
-    }
-    const newDays = incoming.filter((d) => !curKeys.has(key(d)));
-    if (newDays.length) pushes.push({ field, days: newDays, keyOf: key });
-    const deleted = [...baseKeys].filter((k) => curKeys.has(k) && !inKeys.has(k) && changed.has(k));
-    if (deleted.length) pulls.push({ field, keys: deleted, key });
-  }
-
-  if (Array.isArray(body.tacticDays) && Array.isArray(body.tacticDayChanged)) {
-    // tacticDays keys don't map to a plain field — resolve per day inside the op
-    const key = tacticDayKey;
-    const cur = (event.tacticDays || []) as Record<string, unknown>[];
-    const inc = body.tacticDays as Record<string, unknown>[];
-    const changed = new Set(body.tacticDayChanged as string[]);
-    const baseKeys = new Set((body.tacticDayBaseKeys || []) as string[]);
-    const curKeys = new Set(cur.map(key));
-    const inKeys = new Set(inc.map(key));
-    let fi = 0;
-    for (const d of inc) {
-      const k = key(d);
-      if (!changed.has(k) || !curKeys.has(k)) continue;
-      const fid = `td${fi++}`;
-      // Positional match needs a real field — tacticDays entries always carry
-      // `date` or `label`; match whichever the key encoding used.
-      const filter = d.label
-        ? { [`${fid}.label`]: d.label }
-        : { [`${fid}.date`]: d.date || "", [`${fid}.label`]: { $in: [null, ""] } };
-      set[`tacticDays.$[${fid}]`] = d;
-      arrayFilters.push(filter as Record<string, unknown>);
-    }
-    const newDays = inc.filter((d) => !curKeys.has(key(d)));
-    if (newDays.length) pushes.push({ field: "tacticDays", days: newDays, keyOf: key });
-    const deleted = [...baseKeys].filter((k) => curKeys.has(k) && !inKeys.has(k) && changed.has(k));
-    if (deleted.length) pulls.push({ field: "tacticDays", keys: deleted, key });
-    skipKeys.add("tacticDays");
-  }
-  if (Array.isArray(body.hyrox) && Array.isArray(body.hyroxChanged)) {
-    const key = (d: Record<string, unknown>) => String(d.date || "");
-    planDayMerge(
-      "hyrox",
-      (event.hyrox || []) as Record<string, unknown>[],
-      body.hyrox as Record<string, unknown>[],
-      new Set(body.hyroxChanged as string[]),
-      new Set((body.hyroxBaseKeys || []) as string[]),
-      key
-    );
-    skipKeys.add("hyrox");
+  if (body.course && typeof body.course === "object" && !Array.isArray(body.course)) {
+    // Server time is the authoritative modification instant used by lazy course
+    // synchronization. Client-supplied import times are therefore normalized here.
+    body.course = { ...(body.course as Record<string, unknown>), updatedAt: new Date().toISOString() };
   }
 
   for (const [k, v] of Object.entries(body)) {
@@ -252,73 +220,60 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
   }
 
   await connectDB();
-  // 1) Targeted writes — plain fields + changed day elements, one atomic update
-  const update: Record<string, unknown> = {};
-  if (Object.keys(set).length) update.$set = set;
-  if (Object.keys(update).length) {
-    await Event.updateOne({ _id: id }, update, arrayFilters.length ? { arrayFilters } : {});
-  }
-  // hyrox is Mixed with a null default — fresh events have no array at all, and
-  // $push/positional writes fail on non-array fields. Initialize to [] first;
-  // the `hyrox: null` filter matches only null/missing, so concurrent editors
-  // can't clobber an already-initialized array.
-  if (pushes.some((p) => p.field === "hyrox") && !Array.isArray(event.hyrox)) {
-    await Event.updateOne({ _id: id, hyrox: null }, { $set: { hyrox: [] } });
-  }
-  // 2) Added days — push only if the day key still doesn't exist server-side.
-  // The filter guards the race where two editors create the same day at once:
-  // the slower push simply matches nothing instead of duplicating the day.
-  for (const p of pushes) {
-    for (const d of p.days) {
-      const k = p.keyOf(d);
-      const existsField = p.field === "hyrox" ? `${p.field}.date` : `${p.field}.label`;
-      const existsVal = p.field === "hyrox" ? k : k.startsWith("|") ? k.slice(1) : null;
-      if (existsVal === null) {
-        // unlabeled tacticDay — guard on date
-        await Event.updateOne(
-          { _id: id, [`${p.field}.date`]: { $ne: k.replace(/\|$/, "") } },
-          { $push: { [p.field]: d } }
-        );
-      } else {
-        await Event.updateOne({ _id: id, [existsField]: { $ne: existsVal } }, { $push: { [p.field]: d } });
+  let done: typeof event | null = event;
+  if (hasProtectedWrite) {
+    let write;
+    try {
+      write = await applyProtectedTacticWrite({ eventId: id, user, body, extraSet: set });
+    } catch (e) {
+      if (e instanceof TacticWriteInputError) {
+        return NextResponse.json({ error: e.message, conflict: e.status === 409 }, { status: e.status });
       }
-    }
-  }
-  // 3) Deleted days — pull by key field
-  for (const p of pulls) {
-    if (p.field === "hyrox") {
-      await Event.updateOne({ _id: id }, { $pull: { hyrox: { date: { $in: p.keys } } } });
-    } else {
-      // tacticDays composite keys — pull one at a time by matching the encoded key parts
-      for (const k of p.keys) {
-        const label = k.startsWith("|") ? k.slice(1) : null;
-        if (label) {
-          await Event.updateOne({ _id: id }, { $pull: { tacticDays: { label } } });
-        } else {
-          const date = k.replace(/\|$/, "");
-          await Event.updateOne({ _id: id }, { $pull: { tacticDays: { date, label: { $in: [null, ""] } } } });
-        }
+      if (e instanceof SnapshotTooLargeError) {
+        return NextResponse.json({ error: e.message }, { status: 413 });
       }
+      throw e;
     }
+    if (write.kind === "locked") {
+      return NextResponse.json(
+        { error: "Another tactic save is in progress — retrying this save is safe.", conflict: true, retryable: true },
+        { status: 409 }
+      );
+    }
+    if (write.kind === "conflict") {
+      return NextResponse.json(
+        {
+          error: "This tactic changed on the server after your edit started. Your unsaved local changes were not overwritten.",
+          conflict: true,
+          conflicts: write.conflicts,
+        },
+        { status: 409 }
+      );
+    }
+    done = (write.event as typeof event) || null;
+  } else {
+    // Atomic targeted write plus post-write read in one database operation.
+    done = Object.keys(set).length
+      ? await Event.findOneAndUpdate(ownedEventFilter(id, user), { $set: set }, { returnDocument: "after" })
+      : event;
   }
-  const done = await fresh();
 
   // Meaningful transitions only — autosave PATCHes fire constantly, so generic
   // "updated" logging would be pure noise
   if (done) {
-    if (body.status !== undefined && body.status !== event.status && !wantsResume) {
+    if (body.status !== undefined && body.status !== event?.status && !wantsResume) {
       const reason = String(body.statusOverrideReason || "").trim();
       void logActivity({
         actor: user.id, actorAcronym: user.acronym, event: id, eventName: done.name,
         action: "status_changed",
-        detail: `manual override: ${event.status || "planning"} → ${body.status}${reason ? ` — ${reason}` : ""}`,
+        detail: `manual override: ${event?.status || "planning"} → ${body.status}${reason ? ` — ${reason}` : ""}`,
       });
     }
     if (wantsResume) {
       void logActivity({
         actor: user.id, actorAcronym: user.acronym, event: id, eventName: done.name,
         action: "status_changed",
-        detail: `automatic management resumed (was pinned to ${event.status})`,
+        detail: `automatic management resumed (was pinned to ${event?.status || "unknown"})`,
       });
     }
     if (transferTarget) {
@@ -331,18 +286,27 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
   invalidateDashboardCache();
   const LIFECYCLE_INPUTS = [
     "date", "endDate", "type", "positions", "venue", "course", "photographers",
-    "tacticDays", "hyrox", "tacticPublished", "teamLeaders", "ownerId",
+    "tactic", "tacticDays", "hyrox", "tacticPublished", "teamLeaders", "ownerId",
   ];
   const affectsLifecycle = wantsResume || LIFECYCLE_INPUTS.some((k) => body[k] !== undefined);
   if (affectsLifecycle && done) {
-    // awaited — the response should reflect the corrected status, and on
-    // serverless a fire-and-forget promise may never finish
-    await reconcileEventById(id, "trigger");
-    const afterReconcile = await fresh();
-    return NextResponse.json({ event: serializeEvent(afterReconcile || done) });
+    // Evaluate the just-committed document directly instead of rereading the
+    // same large embedded event merely to feed the lifecycle engine. Automatic
+    // transitions remain conditional database writes; only a detected lost race
+    // requires a fresh response document.
+    try {
+      const reconciled = await reconcileLoadedEvent(done, { source: "trigger" });
+      if (reconciled.race) {
+        const afterReconcile = await fresh();
+        return NextResponse.json({ event: serializeEvent(afterReconcile || done, { includeCourse }) });
+      }
+    } catch {
+      // Immediate reconciliation is best-effort; the scheduled pass is the fallback.
+    }
+    return NextResponse.json({ event: serializeEvent(done, { includeCourse }) });
   }
 
-  return NextResponse.json({ event: serializeEvent(done) });
+  return NextResponse.json({ event: serializeEvent(done, { includeCourse }) });
 }
 
 async function DELETE_handler(_req: Request, ctx: Ctx) {

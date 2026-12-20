@@ -27,14 +27,15 @@ export const APP_VERSION =
   "dev";
 export const DEPLOY_REGION = process.env.VERCEL_REGION || "local";
 
-// Sample rate for request telemetry, 0..1. Low-traffic app → default 1 (keep everything).
-export const REQUEST_SAMPLE_RATE = Math.min(1, Math.max(0, Number(process.env.TELEMETRY_SAMPLE_RATE ?? "1") || 1));
-// RUM is higher volume per pageview — default sample 50%.
+// API request telemetry is not statistically sampled: minute rollups are
+// intended to be exact counters for durably persisted monitoring rows, and a
+// fractional sample would make that claim impossible by construction. RUM is
+// product-performance sampling rather than request accounting and remains tunable.
 export const RUM_SAMPLE_RATE = Math.min(1, Math.max(0, Number(process.env.TELEMETRY_RUM_SAMPLE_RATE ?? "0.5") || 0.5));
 
 // Retention (days) — starting points, tunable via env.
 export const RETENTION = {
-  requestsDays: Number(process.env.TELEMETRY_REQUESTS_RETENTION_DAYS ?? "7") || 7,
+  requestsDays: Number(process.env.TELEMETRY_REQUESTS_RETENTION_DAYS ?? "2") || 2, // must match the TTL default in models.ts
   errorsDays: Number(process.env.TELEMETRY_ERRORS_RETENTION_DAYS ?? "30") || 30,
   rumDays: Number(process.env.TELEMETRY_RUM_RETENTION_DAYS ?? "30") || 30,
   healthDays: Number(process.env.TELEMETRY_HEALTH_RETENTION_DAYS ?? "30") || 30,
@@ -143,16 +144,25 @@ interface Buffer {
   errors: ErrorRecord[];         // already-fingerprinted upsert candidates
   rum: RumSample[];
   health: HealthSample[];
-  dbOps: RequestSample[];        // db operation samples from driver monitoring
+  dbOps: RequestSample[];        // standalone db operation samples outside request waterfalls
 }
 
-const g = globalThis as unknown as { _telemetryBuffer?: Buffer };
+const g = globalThis as unknown as {
+  _telemetryBuffer?: Buffer;
+  _telemetryFlushPromise?: Promise<number> | null;
+  _telemetryVersion?: number;
+  _telemetryFlushedVersion?: number;
+  _telemetryDiagSeen?: Map<string, number>;
+};
 const buf: Buffer = g._telemetryBuffer || { requests: [], errors: [], rum: [], health: [], dbOps: [] };
 g._telemetryBuffer = buf;
 
 const BUFFER_CAP = 500;
 function push<T>(arr: T[], item: T) {
-  if (arr.length < BUFFER_CAP) arr.push(item);
+  if (arr.length < BUFFER_CAP) {
+    arr.push(item);
+    g._telemetryVersion = (g._telemetryVersion || 0) + 1;
+  }
 }
 
 export function bufferRequest(s: Omit<RequestSample, "env" | "ver">) {
@@ -205,53 +215,95 @@ export function captureError(e: CaptureErrorInput) {
  * by design: monitoring must never break the application.
  */
 export async function flushTelemetry(): Promise<{ flushed: number }> {
-  const requests = buf.requests.splice(0).concat(buf.dbOps.splice(0));
-  const errors = buf.errors.splice(0);
-  const rum = buf.rum.splice(0);
-  const health = buf.health.splice(0);
-  const total = requests.length + errors.length + rum.length + health.length;
-  if (!total) return { flushed: 0 };
-  try {
-    const { connectDB } = await import("./db");
-    const { TelemetryRequest, TelemetryError, TelemetryRum, TelemetryHealth } = await import("./models");
-    await connectDB();
-    const ops: Promise<unknown>[] = [];
-    if (requests.length) ops.push(TelemetryRequest.insertMany(requests, { ordered: false }).catch(() => null));
-    if (rum.length) ops.push(TelemetryRum.insertMany(rum, { ordered: false }).catch(() => null));
-    if (health.length) ops.push(TelemetryHealth.insertMany(health, { ordered: false }).catch(() => null));
-    if (errors.length) {
-      ops.push(
-        ...errors.map((e) =>
-          TelemetryError.updateOne(
-            { fingerprint: e.fingerprint, env: e.env },
-            {
-              $inc: { count: 1 },
-              $max: { last: e.last },
-              $min: { first: e.first },
-              $setOnInsert: {
-                category: e.category, severity: e.severity,
-                route: e.route, eventId: e.eventId, env: e.env,
-              },
-              // latest occurrence wins for diagnostic content; ver updates as deploys change
-              $set: { ver: e.ver, message: e.message, stack: e.stack },
-            },
-            { upsert: true }
-          ).catch(() => null)
-        )
-      );
-      // regression pass — reopen resolved fingerprints that reappeared
-      ops.push(
-        TelemetryError.updateMany(
-          { fingerprint: { $in: errors.map((e) => e.fingerprint) }, resolvedAt: { $ne: null } },
-          { $set: { resolvedAt: null }, $inc: { regressions: 1 } }
-        ).catch(() => null)
-      );
+  // Coalesce concurrent post-response flushes without losing the guarantee
+  // that rows present when THIS call was made have been drained before the
+  // call returns. `_telemetryVersion` marks accepted rows; a worker only marks
+  // the version present at its own splice as flushed, so a row added during an
+  // in-flight write causes one bounded follow-up batch rather than either
+  // being stranded or keeping the first worker alive forever.
+  const targetVersion = g._telemetryVersion || 0;
+  let flushedTotal = 0;
+  while ((g._telemetryFlushedVersion || 0) < targetVersion) {
+    let worker = g._telemetryFlushPromise;
+    if (!worker) {
+      const versionAtStart = g._telemetryVersion || 0;
+      worker = (async () => {
+        const requests = buf.requests.splice(0).concat(buf.dbOps.splice(0));
+        const errors = buf.errors.splice(0);
+        const rum = buf.rum.splice(0);
+        const health = buf.health.splice(0);
+        const total = requests.length + errors.length + rum.length + health.length;
+        if (total) {
+          try {
+            const { connectDB } = await import("./db");
+            const { TelemetryRequest, TelemetryError, TelemetryRum, TelemetryHealth } = await import("./models");
+            const { computeMinuteIncrements, writeMinuteIncrements, nextTelemetryEpoch } = await import("./telemetry-rollup");
+            await connectDB();
+            const ops: Promise<unknown>[] = [];
+            if (requests.length) {
+              // Durable ordering is the correctness boundary: write the raw
+              // source rows first, allocate a shared monotonic epoch only after
+              // that write is acknowledged, then write derivative increments.
+              // If the process dies between these steps reconciliation rebuilds
+              // the derivative side from durable raw truth; the reverse ordering
+              // could create counts for rows that never survived and no later
+              // reconciliation could prove them wrong. No routine-row sampling
+              // happens here — sampling raw truth would make exact counters
+              // impossible under the audit requirements.
+              ops.push((async () => {
+                await TelemetryRequest.collection.insertMany(requests as never[], { ordered: false, writeConcern: { w: "majority" } });
+                const epoch = await nextTelemetryEpoch(TELEMETRY_ENV);
+                const increments = computeMinuteIncrements(requests as never);
+                await writeMinuteIncrements(increments, TELEMETRY_ENV, { epoch });
+              })().catch(() => null));
+            }
+            if (rum.length) ops.push(TelemetryRum.insertMany(rum, { ordered: false }).catch(() => null));
+            if (health.length) ops.push(TelemetryHealth.insertMany(health, { ordered: false }).catch(() => null));
+            if (errors.length) {
+              ops.push(
+                ...errors.map((e) =>
+                  TelemetryError.updateOne(
+                    { fingerprint: e.fingerprint, env: e.env },
+                    {
+                      $inc: { count: 1 },
+                      $max: { last: e.last },
+                      $min: { first: e.first },
+                      $setOnInsert: {
+                        category: e.category, severity: e.severity,
+                        route: e.route, eventId: e.eventId, env: e.env,
+                      },
+                      // latest occurrence wins for diagnostic content; ver updates as deploys change
+                      $set: { ver: e.ver, message: e.message, stack: e.stack },
+                    },
+                    { upsert: true }
+                  ).catch(() => null)
+                )
+              );
+              // regression pass — reopen resolved fingerprints that reappeared
+              ops.push(
+                TelemetryError.updateMany(
+                  { fingerprint: { $in: errors.map((e) => e.fingerprint) }, resolvedAt: { $ne: null } },
+                  { $set: { resolvedAt: null }, $inc: { regressions: 1 } }
+                ).catch(() => null)
+              );
+            }
+            await Promise.all(ops);
+          } catch {
+            // monitoring must never break the application; failed batches are dropped
+          }
+        }
+        g._telemetryFlushedVersion = Math.max(g._telemetryFlushedVersion || 0, versionAtStart);
+        return total;
+      })();
+      g._telemetryFlushPromise = worker;
     }
-    await Promise.all(ops);
-    return { flushed: total };
-  } catch {
-    return { flushed: 0 };
+    try {
+      flushedTotal += await worker;
+    } finally {
+      if (g._telemetryFlushPromise === worker) g._telemetryFlushPromise = null;
+    }
   }
+  return { flushed: flushedTotal };
 }
 
 /** Drain stats for tests/diagnostics. */

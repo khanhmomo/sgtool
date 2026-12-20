@@ -4,6 +4,7 @@ import { Event } from "@/lib/models";
 import { serializeEvent } from "@/lib/serialize";
 import { requireUser } from "@/auth";
 import { renderToBuffer } from "@react-pdf/renderer";
+import { pdfCacheKey, renderPdfCached } from "@/lib/pdf-cache";
 import { HotelPdf } from "@/lib/hotel-pdf";
 import { withTelemetry } from "@/lib/api-telemetry";
 
@@ -19,7 +20,8 @@ async function GET_handler(_req: Request, ctx: { params: Promise<{ id: string }>
     isAdmin ? { _id: id } : { _id: id, $or: [{ ownerId: (user as { id: string }).id }, { teamLeaders: (user as { id: string }).id }] }
   ).populate("teamLeaders", "acronym name");
   if (!event) return NextResponse.json({ error: "Not found" }, { status: 404 });
-  const buf = await renderToBuffer(HotelPdf({ event: serializeEvent(event) }));
+  const pdfInput = { event: serializeEvent(event) };
+  const buf = await renderPdfCached(pdfCacheKey("hotel", pdfInput), () => renderToBuffer(HotelPdf(pdfInput)));
   const fname = `${String(event.name || "hotel").replace(/[^\w\- ]+/g, "").trim() || "hotel"}-hotels.pdf`;
   return new Response(new Uint8Array(buf), {
     headers: {

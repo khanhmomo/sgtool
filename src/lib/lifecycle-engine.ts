@@ -40,7 +40,7 @@ function shape(doc: any) {
     date: doc.date, endDate: doc.endDate, type: doc.type, status: doc.status,
     ownerAcronym: doc.ownerAcronym, positions: doc.positions, venue: doc.venue,
     course: doc.course, photographers: doc.photographers, tacticPublished: doc.tacticPublished,
-    tacticDays: doc.tacticDays, hyrox: doc.hyrox,
+    tactic: doc.tactic, tacticDays: doc.tacticDays, hyrox: doc.hyrox,
   };
 }
 
@@ -49,10 +49,18 @@ function shape(doc: any) {
  * `source` distinguishes audit trails (cron vs immediate trigger).
  * Never throws on a single bad event — failures are reported, not fatal.
  */
+export interface ReconcileEventResult {
+  action: "transitioned" | "unchanged" | "manual" | "flagged" | "protected";
+  transition?: TransitionRecord;
+  /** The conditional transition lost a race; callers needing a response-level
+      truthful document should reread instead of using their pre-write copy. */
+  race?: boolean;
+}
+
 export async function reconcileLoadedEvent(
   event: any,
   opts: { source?: string; now?: Date } = {}
-): Promise<{ action: "transitioned" | "unchanged" | "manual" | "flagged" | "protected"; transition?: TransitionRecord }> {
+): Promise<ReconcileEventResult> {
   const now = opts.now || new Date();
   const status = (event.status || "planning") as LifecycleStatus;
   const mode = event.statusMode || "manual"; // absent on legacy docs = manual
@@ -61,6 +69,8 @@ export async function reconcileLoadedEvent(
   if (status === "archived") {
     if (event.lifecycleFlag) {
       await Event.updateOne({ _id: event._id }, { $set: { lifecycleFlag: "", lifecycleEvaluatedAt: now } });
+      event.lifecycleFlag = "";
+      event.lifecycleEvaluatedAt = now;
     }
     return { action: "protected" };
   }
@@ -74,8 +84,11 @@ export async function reconcileLoadedEvent(
   if (mode !== "auto") {
     if (metaDirty) {
       await Event.updateOne({ _id: event._id }, { $set: { lifecycleFlag: flag, lifecycleEvaluatedAt: now } });
+      event.lifecycleFlag = flag;
+      event.lifecycleEvaluatedAt = now;
     } else if (!event.lifecycleEvaluatedAt) {
       await Event.updateOne({ _id: event._id }, { $set: { lifecycleEvaluatedAt: now } });
+      event.lifecycleEvaluatedAt = now;
     }
     return { action: evaluation.flag ? "flagged" : "manual" };
   }
@@ -84,6 +97,8 @@ export async function reconcileLoadedEvent(
     // unsafe to evaluate — preserve status, record the flag
     if (metaDirty || !event.lifecycleEvaluatedAt) {
       await Event.updateOne({ _id: event._id }, { $set: { lifecycleFlag: flag, lifecycleEvaluatedAt: now } });
+      event.lifecycleFlag = flag;
+      event.lifecycleEvaluatedAt = now;
     }
     return { action: "flagged" };
   }
@@ -91,6 +106,8 @@ export async function reconcileLoadedEvent(
   if (evaluation.targetStatus === status) {
     if (metaDirty || !event.lifecycleEvaluatedAt) {
       await Event.updateOne({ _id: event._id }, { $set: { lifecycleFlag: flag, lifecycleEvaluatedAt: now } });
+      event.lifecycleFlag = flag;
+      event.lifecycleEvaluatedAt = now;
     }
     return { action: "unchanged" };
   }
@@ -112,6 +129,11 @@ export async function reconcileLoadedEvent(
   );
 
   if (res.modifiedCount === 1) {
+    // Keep the already-loaded document truthful for immediate API responses;
+    // the database write above remains the authoritative conditional update.
+    event.status = evaluation.targetStatus;
+    event.lifecycleFlag = flag;
+    event.lifecycleEvaluatedAt = now;
     const t: TransitionRecord = {
       eventId: String(event._id),
       eventName: event.name || "",
@@ -130,7 +152,7 @@ export async function reconcileLoadedEvent(
     return { action: "transitioned", transition: t };
   }
   // lost the race to a concurrent write — correct by design, next pass reconciles
-  return { action: "unchanged" };
+  return { action: "unchanged", race: true };
 }
 
 /** Reconcile one event by id — used by immediate triggers after mutations. */
@@ -189,7 +211,7 @@ export async function reconcileAll(opts: { source?: string; now?: Date } = {}): 
         { status: "completed", endDate: "", date: { $gte: horizon } },
       ],
     }).select(
-      "name status statusMode date endDate type ownerAcronym positions venue course photographers tacticPublished tacticDays hyrox lifecycleFlag lifecycleEvaluatedAt"
+      "name status statusMode date endDate type ownerAcronym positions venue course photographers tacticPublished tactic tacticDays hyrox lifecycleFlag lifecycleEvaluatedAt"
     );
 
     for (const event of candidates) {

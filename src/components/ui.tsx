@@ -116,16 +116,18 @@ export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={cn(inputCls, props.className)} />;
 }
 
-export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea {...props} className={cn(inputCls, "min-h-[80px]", props.className)} />;
-}
+export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttributes<HTMLTextAreaElement>>(
+  function Textarea(props, ref) {
+    return <textarea {...props} ref={ref} className={cn(inputCls, "min-h-[80px]", props.className)} />;
+  }
+);
 
 export function Select({
   children,
   ...rest
 }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select {...rest} className={cn(inputCls, "pr-8", rest.className)}>
+    <select {...rest} className={cn(inputCls, "ui-select pr-8 leading-normal", rest.className)}>
       {children}
     </select>
   );

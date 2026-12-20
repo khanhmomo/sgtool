@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { connectDB } from "@/lib/db";
 import { Event, CameraCheckSubmission } from "@/lib/models";
 import { requireUser } from "@/auth";
 import { sendCameraCheckDeniedEmail } from "@/lib/mail";
+import { appBaseUrl } from "@/lib/app-url";
 import { withTelemetry } from "@/lib/api-telemetry";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -58,21 +60,22 @@ async function POST_handler(req: Request, ctx: Ctx) {
   const photog = roster.find((p) => p.id === sub.photographerId);
   const shouldEmail = action === "deny" && wasAccepted;
   if (shouldEmail) {
-    if (photog?.email) {
+    const recipient = z.string().email().max(254).safeParse(photog?.email || "");
+    if (recipient.success) {
       try {
         await sendCameraCheckDeniedEmail({
-          email: photog.email,
-          photographerName: photog.name || sub.acronym,
+          email: recipient.data,
+          photographerName: photog?.name || sub.acronym,
           eventName: event.name,
           reason: sub.review.reason,
-          eventUrl: event.shareSlug ? `${process.env.NEXTAUTH_URL || ""}/e/${event.shareSlug}` : undefined,
+          eventUrl: event.shareSlug ? `${appBaseUrl(req)}/e/${event.shareSlug}` : undefined,
         });
         emailSent = true;
       } catch (e) {
         emailError = e instanceof Error ? e.message : "email failed";
       }
     } else {
-      emailError = "No email on roster for this photographer";
+      emailError = photog?.email ? "Roster email address is invalid" : "No email on roster for this photographer";
     }
   }
 

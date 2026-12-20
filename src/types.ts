@@ -139,6 +139,12 @@ export interface TacticCategory {
 
 /** One event day with its own spot-assignment tactic (multi-day events) */
 export interface TacticDay {
+  /** SG-02 private concurrency metadata — present only in authenticated DTOs */
+  _sid?: string;
+  _key?: string;
+  _v?: number;
+  _w?: string;
+  _m?: string;
   date: string; // YYYY-MM-DD
   /** End date — only used on named (category) tabs spanning multiple days */
   endDate?: string; // YYYY-MM-DD
@@ -252,11 +258,19 @@ export interface HyroxTactic {
 
 /** One race day of a HYROX event — each day has its own tactic */
 export interface HyroxDayPlan {
+  /** SG-02 private concurrency metadata — present only in authenticated DTOs */
+  _sid?: string;
+  _key?: string;
+  _v?: number;
+  _w?: string;
+  _m?: string;
   date: string; // YYYY-MM-DD
   callTime: string; // "HH:MM" — crew call time for this day
   note?: string; // per-day note shown on the public tactic view
   /** Only published days appear on the public photographer page */
   published?: boolean;
+  /** TL-confirmed daily jumper pool (private planning fact; never rendered publicly). */
+  jumpers?: string[];
   tactic: HyroxTactic;
 }
 
@@ -275,6 +289,15 @@ export interface LocationLog {
   lng: number;
   accuracy: number;
   sentAt: string;
+  /** Server-resolved planned position and assignment identity for submissions
+      created by automatic matching. Optional because legacy embedded logs did
+      not carry these facts; never backfilled by renaming historical labels. */
+  positionId?: string;
+  tacticRowId?: string;
+  day?: string;
+  positionSeq?: number;
+  matchMethod?: "auto" | "confirmed" | "manual";
+  matchDistanceM?: number | null;
 }
 
 export interface EventDTO {
@@ -322,13 +345,29 @@ export interface EventDTO {
   tacticManaged?: boolean;
   hyrox: HyroxDayPlan[];
   course: Course | null;
+  /** Authenticated workspace responses may defer the large embedded course
+      geometry until the Course tab needs it. These metadata fields make that
+      state explicit without ever treating "not loaded" as "no course". */
+  courseOmitted?: boolean;
+  courseUpdatedAt?: string;
+  courseFileName?: string;
   documents: EventDoc[];
   checklist: ChecklistGroup[];
-  /** Merge metadata for per-day PATCH — never persisted */
+  /** Legacy flat-tactic concurrency metadata — authenticated DTOs only */
+  tacticVersion?: number;
+  tacticWriter?: string;
+  tacticMutationId?: string;
+  /** Merge/concurrency metadata for per-day PATCH — never persisted as DTO keys */
   tacticDayChanged?: string[];
   tacticDayBaseKeys?: string[];
+  tacticDayDeletedScopes?: { sid: string; key: string; baseVersion: number }[];
   hyroxChanged?: string[];
   hyroxBaseKeys?: string[];
+  hyroxDeletedScopes?: { sid: string; key: string; baseVersion: number }[];
+  tacticBaseVersion?: number;
+  tacticRevisionReason?: string;
+  writeClientId?: string;
+  writeMutationId?: string;
   /** Camera check state per date → photographer id — live checkbox page */
   cameraCheck?: Record<string, Record<string, { checked: boolean; by?: string; at?: number }>>;
   notes: string;

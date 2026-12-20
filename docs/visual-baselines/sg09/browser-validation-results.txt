@@ -1,0 +1,69 @@
+PASS positively isolated fixture database reseeded — mongodb 127.0.0.1:60919 database sg09browser
+PASS owner sign-in
+PASS source event listed
+PASS card overflow menu button renders
+PASS Duplicate action in overflow menu
+PASS screenshot events-list-overflow-menu-1440x900.png
+PASS duplication dialog opens
+PASS source name shown
+PASS name prefilled with copy suffix — SG09 Cozumel 2026 copy
+PASS dates default to next year with preserved duration — 2027-11-20 – 2027-11-22
+PASS duration preview text
+PASS exclusion disclosure
+PASS screenshot duplicate-dialog-1440x900.png
+PASS roster count shown
+PASS tactic count shown
+PASS equipment unchecks with roster
+PASS equipment disabled without roster
+PASS tactic-without-roster warning
+PASS roster re-checkable
+PASS shorter-target warning
+PASS warning clears when duration restored
+PASS dialog closes on cancel
+PASS cancel created nothing — copies=0
+PASS navigates to the new event after confirmed creation — http://localhost:3109/events/6b26bdcfca8ddf4910c6cf36
+PASS create button disabled while pending
+PASS copied roster renders (input values) — |AA|Alex Alpha|||Photographer||BB|Ben Beta|||Photographer||
+PASS second photographer copied
+PASS copied tactic renders (input values) — |06:00|Swim In|16-35|06:30|08:00|
+PASS tactic day shifted to new year
+PASS third day shifted
+PASS screenshot copy-tactic-shifted-1440x900.png
+PASS copy tacticPublished false in db
+PASS copy days unpublished in db
+PASS copy has fresh distinct shareSlug — a38e6a994e1f3bb68b0fddbf04dfce89
+PASS copy cameraCheck empty
+PASS copy locationLogs empty
+PASS copy teamLeaders empty
+PASS copy checklist completion reset
+PASS copy schedule shifted — 2027-11-21
+PASS copy transport shifted — 2027-11-21
+PASS uncopiable file reference dropped, never shared cross-event — []
+PASS copy public page renders — chars=747
+PASS copy public page hides unpublished tactic
+PASS screenshot copy-public-unpublished-1440x900.png
+PASS source still published
+PASS source dates unchanged
+PASS source slug unchanged
+PASS source image reference untouched
+PASS source public page still shows published tactic
+PASS screenshot source-public-regression-1440x900.png
+PASS copy appears in events list
+PASS exactly one copy exists — count=1
+PASS hyrox day count shown
+PASS course section hidden for indoor events
+PASS copied hyrox tactic renders
+PASS hyrox days shifted — 2027-11-20/2027-11-21
+PASS hyrox publication stripped
+PASS screenshot hyrox-copy-tactic-1440x900.png
+PASS mobile dialog opens
+PASS mobile 390 duplicate dialog: no horizontal document overflow — {"inner":390,"doc":390,"body":390}
+PASS screenshot mobile-duplicate-dialog-390x844.png
+PASS dialog fits mobile viewport — width=358
+PASS mobile dialog closes via close button
+PASS mobile 390 events list: no horizontal document overflow — {"inner":390,"doc":390,"body":390}
+PASS desktop 1280x720 duplicate dialog: no horizontal document overflow — {"inner":1280,"doc":1280,"body":1280}
+PASS desktop 1920x1080 duplicate dialog: no horizontal document overflow — {"inner":1920,"doc":1920,"body":1920}
+PASS no browser page or console errors
+PASS no failed application resources
+SG09_BROWSER_VALIDATION_PASS count=68

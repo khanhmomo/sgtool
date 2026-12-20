@@ -5,6 +5,7 @@
 
 import { CameraSpec, specForDetection } from "@/lib/camera-specs";
 import { normalizeChallengeInput } from "@/lib/challenge-code";
+import { loadtestFaults, loadtestMocksEnabled } from "@/lib/loadtest-mocks";
 
 export interface CameraCheckImageInput {
   data: Buffer;
@@ -126,9 +127,50 @@ export const SIZE_LONG_EDGE_MAX = 4800;
 // Core checks — the six that decide auto-acceptance. tz counts when emitted.
 export const CORE_CHECK_KEYS = ["time", "tz", "challenge", "date", "format", "size", "wb", "profile"];
 
-async function callGemini(images: CameraCheckImageInput[], spec: CameraSpec): Promise<CameraCheckExtraction> {
+async function callGemini(images: CameraCheckImageInput[], spec: CameraSpec, opts: ValidateOptions = {}): Promise<CameraCheckExtraction> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not configured");
+
+  if (loadtestMocksEnabled()) {
+    const fault = loadtestFaults().gemini;
+    if (fault === "timeout") await new Promise((r) => setTimeout(r, 8000));
+    if (fault === "quota") throw new Error("Mock Gemini quota exhausted");
+    if (fault === "rate-limit") throw new Error("System is busy — try again in a minute");
+    if (fault) throw new Error(`Mock Gemini ${fault}`);
+    const firstImageCount = Math.max(1, images.length);
+    return {
+      images: Array.from({ length: firstImageCount }, (_, index) => ({
+        index,
+        type: index === 0 ? "playback" : "settings",
+        legibility: "good",
+        notes: "deterministic isolated-test extraction",
+      })),
+      clockTime: "10:00:00",
+      clockDate: "2026-12-20",
+      clockSource: "mock-clock",
+      clockLocation: opts.eventLocation || "mock event location",
+      challengeCode: opts.challengeCodes?.[0] || null,
+      clockMeridiem: null,
+      cameraTime: "10:00:00",
+      cameraMeridiem: null,
+      cameraTimePrecision: "seconds",
+      cameraDate: "2026-12-20",
+      formatRaw: "JPEG STD 14M",
+      imageSize: spec.jpegSize || "STD 14M",
+      imageSizeDimensions: "4608x3072",
+      aspectRatio: spec.aspectRatio || "3:2",
+      whiteBalance: "AWB",
+      droSetting: "OFF",
+      colorProfileRaw: "NT",
+      detectedBrand: spec.brand === "Auto" || spec.brand === "Other" ? "Sony" : spec.brand,
+      detectedModel: null,
+      confidence: {
+        clockTime: 0.99, cameraTime: 0.99, cameraDate: 0.99, format: 0.99,
+        imageSize: 0.99, aspectRatio: 0.99, whiteBalance: 0.99, dro: 0.99,
+        colorProfile: 0.99, brand: 0.99,
+      },
+    };
+  }
 
   const body = {
     contents: [
@@ -562,7 +604,7 @@ export async function analyzeCameraCheck(
   opts: ValidateOptions = {}
 ): Promise<CameraCheckAnalysis> {
   const manual = spec.id !== "auto";
-  const extraction = await callGemini(images, spec);
+  const extraction = await callGemini(images, spec, opts);
   const resolved = manual
     ? { spec, modelMatched: true }
     : specForDetection(extraction.detectedBrand, extraction.detectedModel);

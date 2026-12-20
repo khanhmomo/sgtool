@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { loadtestFaults } from "./loadtest-mocks";
 
 const MONGODB_URI = process.env.MONGODB_URI || "";
 
@@ -17,6 +18,8 @@ const cached: Cached = globalCache._mongooseCache || { conn: null, promise: null
 globalCache._mongooseCache = cached;
 
 export async function connectDB(): Promise<typeof mongoose> {
+  const dbDelayMs = Number(loadtestFaults().dbDelayMs || 0);
+  if (dbDelayMs > 0) await new Promise((r) => setTimeout(r, Math.min(dbDelayMs, 10000)));
   if (cached.conn) return cached.conn;
   if (!cached.promise) {
     // Reset the shared promise on failure so transient network errors

@@ -1,68 +1,49 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlarmClock, AlertTriangle, Aperture, BookOpen, ChevronDown, ChevronUp, Copy, Download, ExternalLink, Eye, EyeOff, Plus, SeparatorHorizontal, Trash2, Users, X } from "lucide-react";
+import { AlarmClock, AlertTriangle, Aperture, BookOpen, ChevronDown, ChevronUp, Copy, Download, ExternalLink, Eye, EyeOff, History, Plus, SeparatorHorizontal, Trash2, Users, X } from "lucide-react";
 import { Button, Card, CardHeader, Input, Select, Textarea } from "@/components/ui";
 import { cn, fmtDate, uid, dateRangeYmd } from "@/lib/utils";
 import { BREAK_TPL_CATEGORY, breakTemplateSummary, normBreakTables, parseBreakTemplate } from "@/lib/hyrox-breaks";
 import { isExternalHyroxStation as isExternal } from "@/lib/hyrox-analysis";
+import { normalizeJumperPool } from "@/lib/hyrox-jumpers";
+import {
+  blankHyroxStation as blankStation,
+  defaultHyroxTactic as defaultTactic,
+  HYROX_STATIONS,
+  hyroxStationIndex as stationIdx,
+  hyroxStationLabel as stationLabel,
+  hyroxStationsForType as stationsFor,
+  isYoungstarsEventType as isYoungstars,
+  normalizeHyroxBreaks as normBreaks,
+  normalizeHyroxStation as normStation,
+  normalizeHyroxTactic as normTactic,
+} from "@/lib/hyrox-stations";
+import {
+  equipList,
+  type Fit,
+  fitHint,
+  fitLens,
+  hasFlash,
+  lensLabel,
+  lensRanges,
+  stationFit,
+} from "@/lib/hyrox-station-fit";
 import Markdown from "@/components/Markdown";
+import TacticIssues from "./TacticIssues";
+import HyroxRotationGenerator from "./HyroxRotationGenerator";
+import HyroxJumperPool from "./HyroxJumperPool";
+import type { TacticIssue } from "@/lib/tactic-issues";
 import type { HyroxBreakRange, HyroxBreakRow, HyroxDayPlan, HyroxStationPlan, HyroxSwitchGroup, HyroxTactic, Photographer, TemplateDTO } from "@/types";
 import type { TabProps } from "./EventWorkspace";
-import { canon } from "./useLiveState";
+import { copyTextToClipboard } from "@/lib/clipboard";
+import {
+  canonScopeContent,
+  mergeVersionedScopes,
+  withTacticScopeMeta,
+} from "@/lib/tactic-meta";
 
-/** Fixed HYROX stations — never reordered or renamed by the user */
-export const HYROX_STATIONS = [
-  "SkiErg",
-  "Sled Push",
-  "Sled Pull",
-  "Burpees",
-  "Rowing",
-  "Farmers Carry",
-  "Sandbag Lunges",
-  "Wall Ball",
-  "Finish",
-  "Hero Wall",
-  "LS Arch",
-];
-
-/** HYROX Youngstars — same race format, kid-variant station names.
-    Indexes align 1:1 with HYROX_STATIONS so numbering/images/fit carry over. */
-export const YOUNGSTARS_STATIONS = [
-  "SkiErg",
-  "Sled Push",
-  "Sled Pull/Sled Drag",
-  "Burpees",
-  "Row",
-  "Farmers Carry",
-  "Lunges/Lunges with Sandbag",
-  "Wall Ball Squat/Wall Ball",
-  "Finish",
-  "Hero Wall",
-  "LS Arch",
-];
-
-const isYoungstars = (type?: string) => /youngstar/i.test(type || "");
-/** Station list for an event type — youngstars uses kid-variant names */
-const stationsFor = (type?: string) => (isYoungstars(type) ? YOUNGSTARS_STATIONS : HYROX_STATIONS);
-
-/** Numbered race stations are HYROX_STATIONS[0..7] (SkiErg=1 … Wall Ball=8);
-    later entries (Finish, Hero Wall, LS Arch) are unnumbered */
-/** Normalize legacy station names saved before renames (e.g. "Burpees (optional)") */
-const normStation = (s: string) => s.replace(/\s*\(optional\)\s*/i, " ").replace(/\s+/g, " ").trim();
-
-/** Position of a station in either race format — youngstars indexes align with HYROX */
-const stationIdx = (name: string) => {
-  const n = normStation(name);
-  const i = HYROX_STATIONS.indexOf(n);
-  return i >= 0 ? i : YOUNGSTARS_STATIONS.indexOf(n);
-};
-
-const stationLabel = (name: string) => {
-  const n = normStation(name);
-  const i = stationIdx(n);
-  return i >= 0 && i < 8 ? `${i + 1}. ${n}` : n;
-};
+export { HYROX_STATIONS, YOUNGSTARS_STATIONS } from "@/lib/hyrox-stations";
 
 /** Station reference image — local photos in /public (station1-8, finish, herowall) */
 const stationImg = (name: string) => {
@@ -79,117 +60,6 @@ const stationImg = (name: string) => {
 const STATION_PASTEL: Record<string, string> = Object.fromEntries(
   HYROX_STATIONS.map((s) => [s, "bg-white"])
 );
-
-/** ── Station fit ───────────────────────────────────────────────────────────
-    Rates a photographer's lens kit against each station's focal-length needs. */
-type Fit = "green" | "yellow" | "red" | "na";
-
-/** A parsed lens: focal range + aperture info.
-    Lenses slower than f/2.8 never count toward a station's coverage;
-    lenses with no aperture written count but mark the cell uncertain ("!"). */
-interface LensInfo { min: number; max: number; fast: boolean; apKnown: boolean; ap?: number }
-
-/** Parse a lenses field like "16-35 f2.8, 70-200 f4, 50mm" into focal ranges.
-    Handles space-separated lists too ("canonEF16-35 24-70 70-200"). */
-const lensRanges = (raw?: string): LensInfo[] =>
-  (raw || "")
-    // Separators: ",", ";", "/" before a letter (" / Canon") — never "f/2.8" —
-    // or a spaced dash " — " between items (never "70-200" which has no spaces)
-    .split(/[,;\r\n]|\s*\/\s*(?=[A-Za-z])|\s+[—–-]\s+/)
-    .flatMap((s) => {
-      const ranges = [...s.matchAll(/(\d{2,4})\s*[-–~]\s*(\d{2,4})/g)];
-      if (ranges.length > 1) {
-        // Multiple lenses mashed into one item — aperture lives in the text
-        // after each range, up to the next range's start.
-        return ranges.map((r, i) => {
-          const seg = s.slice(r.index! + r[0].length, ranges[i + 1]?.index);
-          const ap = seg.match(/mm\s*f\/?(\d+(?:\.\d+)?)/i) || seg.match(/\bf\/?(\d+(?:\.\d+)?)/i) || seg.match(/\bf\s+(\d+\.\d+)/i) || seg.match(/\b(\d+\.\d+)\b/);
-          return { min: Math.min(+r[1], +r[2]), max: Math.max(+r[1], +r[2]), fast: !ap || +ap[1] <= 2.8, apKnown: !!ap, ap: ap ? +ap[1] : undefined } as LensInfo;
-        });
-      }
-      const range: [number, number] | null = ranges.length === 1
-        ? [Math.min(+ranges[0][1], +ranges[0][2]), Math.max(+ranges[0][1], +ranges[0][2])]
-        : (() => {
-            const p = s.match(/\d{2,3}/);
-            return p ? [+p[0], +p[0]] as [number, number] : null;
-          })();
-      if (!range) return null;
-      // Aperture "f2.8" / "f/4" / "mmF4" / "f3.5-5.6" — take the widest (lowest) value;
-      // \bf keeps brand letters like "RF 16" or "EF 24-70" from matching.
-      // A missing aperture can't be judged, so the lens still counts.
-      const ap = s.match(/mm\s*f\/?(\d+(?:\.\d+)?)/i) || s.match(/\bf\/?(\d+(?:\.\d+)?)/i) || s.match(/\bf\s+(\d+\.\d+)/i) || s.match(/\b(\d+\.\d+)\b/);
-      return { min: range[0], max: range[1], fast: !ap || +ap[1] <= 2.8, apKnown: !!ap, ap: ap ? +ap[1] : undefined } as LensInfo;
-    })
-    .filter((x): x is LensInfo => !!x);
-
-const hasFlash = (p?: Photographer) => !!p?.flashes?.trim() && !/^(no|none|n\/a|-|0)$/i.test(p.flashes.trim());
-
-/** True when an f/2.8+ lens covers the [min,max] band — primes (min===max)
-    count when they land inside it, zooms need real overlap. */
-const covers = (lenses: LensInfo[], min: number, max: number, fastOnly = true) =>
-  lenses.some((l) => (!fastOnly || l.fast) && l.min <= max && l.max >= min);
-
-/** Equipment fit for a station; `na` = no requirement / nothing to judge */
-function stationFit(station: string, lenses: LensInfo[], flash: boolean): Fit {
-  const s = normStation(station);
-  // Ultra-wide fallback: a fast lens starting below 16mm turns red → yellow
-  const ultraWide = lenses.some((l) => l.fast && l.min < 16);
-  const wide = (fit: Fit): Fit => (fit === "red" && ultraWide ? "yellow" : fit);
-  if (/farmers?['’]?\s*carry|ls\s*arch/i.test(s)) return "na";
-  if (/burpee/i.test(s)) return "green";
-  if (/skierg/i.test(s)) return wide(covers(lenses, 16, 28) ? "green" : "red");
-  if (/sled\s*push|\brow(?:ing)?\b/i.test(s)) return wide(covers(lenses, 16, 35) ? "green" : "red");
-  if (/sled\s*pull/i.test(s)) {
-    // Green: a fast lens reaching ≥135mm; yellow: real telephoto overlap (70–135)
-    if (lenses.some((l) => l.fast && l.max >= 135)) return "green";
-    if (lenses.some((l) => l.fast && l.max > 70 && l.min <= 135)) return "yellow";
-    return "red";
-  }
-  if (/sandbag/i.test(s)) return lenses.some((l) => l.fast && l.max >= 135) ? "green" : covers(lenses, 70, 135) ? "yellow" : "red";
-  if (/hero\s*wall/i.test(s)) {
-    // Any aperture counts; needs 16–70mm coverage + a flash
-    if (covers(lenses, 16, 70, false) && flash) return "green";
-    if (!covers(lenses, 16, 70, false) && lenses.some((l) => l.min < 16)) return "yellow";
-    return "red";
-  }
-  if (/wall\s*ball|finish/i.test(s)) {
-    if (!covers(lenses, 16, 70)) return wide("red");
-    if (/finish/i.test(s) && !flash) return "red"; // Finish also needs a flash
-    return "green";
-  }
-  return "na";
-}
-
-/** The lens that determined a cell's rating (green/yellow), or null for red/na */
-function fitLens(station: string, lenses: LensInfo[]): LensInfo | null {
-  const s = normStation(station);
-  const pick = (pred: (l: LensInfo) => boolean) => lenses.find(pred) || null;
-  if (/burpee/i.test(s)) return lenses[0] || null;
-  if (/skierg/i.test(s)) return pick((l) => l.fast && l.min <= 28 && l.max >= 16) || pick((l) => l.fast && l.min < 16);
-  if (/sled\s*push|\brow(?:ing)?\b/i.test(s)) return pick((l) => l.fast && l.min <= 35 && l.max >= 16) || pick((l) => l.fast && l.min < 16);
-  if (/sled\s*pull/i.test(s)) return pick((l) => l.fast && l.max >= 135) || pick((l) => l.fast && l.max > 70 && l.min <= 135);
-  if (/sandbag/i.test(s)) return pick((l) => l.fast && l.max >= 135) || pick((l) => l.fast && l.min <= 135 && l.max >= 70);
-  if (/hero\s*wall/i.test(s)) return pick((l) => l.min <= 70 && l.max >= 16) || pick((l) => l.min < 16);
-  if (/wall\s*ball|finish/i.test(s)) return pick((l) => l.fast && l.min <= 70 && l.max >= 16) || pick((l) => l.fast && l.min < 16);
-  return null;
-}
-
-const lensLabel = (l: LensInfo) =>
-  `${l.min === l.max ? l.min : `${l.min}–${l.max}`}mm${l.apKnown ? ` f/${l.ap}` : ""}`;
-
-
-/** Requirement note used in Station-fit tooltips */
-const FIT_HINT: [RegExp, string][] = [
-  [/skierg/i, "needs 16–28mm f/2.8"],
-  [/sled\s*push|\brow(?:ing)?\b/i, "needs 16–35mm"],
-  [/sled\s*pull/i, "needs ≥135mm f/2.8"],
-  [/sandbag/i, "needs ≥135mm f/2.8"],
-  [/burpee/i, "any lens"],
-  [/farmers|ls\s*arch/i, "no requirement"],
-  [/wall\s*ball/i, "needs 16–70mm"],
-  [/hero\s*wall|finish/i, "needs 16–70mm + flash"],
-];
-const fitHint = (s: string) => FIT_HINT.find(([re]) => re.test(s))?.[1] || "";
 
 /** Stations shown in the Station-fit table (SkiErg…Hero Wall, minus Farmers Carry/LS Arch) */
 const FIT_STATIONS = HYROX_STATIONS.slice(0, 10).filter((s) => !/farmers/i.test(s));
@@ -210,8 +80,6 @@ const FIT_CELL: Record<Fit, string> = {
   red: "bg-red-500",
   na: "bg-slate-200",
 };
-
-const equipList = (v?: string) => (v || "").split(/[,;\r\n]|\s*\/\s*(?=[A-Za-z])|\s+[—–-]\s+/).map((s) => s.trim()).filter(Boolean);
 
 /** Station-fit matrix — photographers × stations, colored by lens/aperture fit.
     Used in the editor card and on the standalone /station-fit page. */
@@ -338,19 +206,6 @@ const isMatrixStation = (s: string) => BREAK_STATIONS.includes(normStation(s));
 
 type BreakRange = HyroxBreakRange;
 
-/** breaks may be stored as a legacy free-text string or an array of ranges — normalize on load */
-const normBreaks = (b: string | BreakRange[]): BreakRange[] =>
-  Array.isArray(b) ? b : b ? [{ start: b, end: "" }] : [];
-
-const blankStation = (station: string): HyroxStationPlan => ({
-  station,
-  photographers: [],
-  ls: [],
-  breaks: [],
-  cover: [],
-  note: "",
-});
-
 /** Chip list + drop target used in Photographers / Cover cells */
 function NameCell({
   values,
@@ -434,12 +289,6 @@ function NameCell({
     </div>
   );
 }
-
-const defaultTactic = (stations: string[] = HYROX_STATIONS): HyroxTactic => ({
-  shifts: [stations.map(blankStation)],
-  switchGroups: [],
-  breaks: [],
-});
 
 /** Add/Edit button that opens a briefing-style note editor with Bookshelf import */
 function NoteEditor({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
@@ -960,28 +809,6 @@ export function HyroxPublicView({ hyrox, team, callTime, dayNote }: { hyrox: Hyr
   );
 }
 
-const normTactic = (t: HyroxTactic, stations: string[] = HYROX_STATIONS): HyroxTactic => {
-  const shifts = (t.shifts || []).map((sh) => {
-    const seen = new Set<string>();
-    const rows = sh
-      .map((st) => ({
-        ...st,
-        station: normStation(st.station),
-        ls: Array.isArray(st.ls) ? st.ls : [],
-        breaks: normBreaks(st.breaks as unknown as string | BreakRange[]),
-      }))
-      .filter((st) => !seen.has(st.station) && seen.add(st.station));
-    // append any fixed stations added after this tactic was saved (e.g. "LS Arch")
-    for (const s of stations) {
-      if (!rows.some((r) => r.station === s)) rows.push(blankStation(s));
-    }
-    return rows;
-  });
-  // break tables are indexed by shift — drop orphans left behind when a shift
-  // was removed (their data is unreachable in the editor)
-  return { ...t, shifts, breaks: normBreakTables(t.breaks).slice(0, shifts.length) };
-};
-
 const dateRange = (start: string, end: string) => dateRangeYmd(start, end, 60);
 
 // Days cover the event's start→end range PLUS any saved hyrox dates — saved
@@ -1012,58 +839,89 @@ const buildHyroxDays = (event: TabProps["event"]): HyroxDayPlan[] => {
   if (!unique.length) unique.push("");
   return unique.map((date) => {
     const sd = event.hyrox?.find((x) => x.date === date);
-    return {
+    const day = {
       ...sd, // keep note and any other persisted fields
       date,
       callTime: sd?.callTime || "",
       published: !!sd?.published,
       tactic: normTactic(sd?.tactic || defaultTactic(stations), stations),
     };
+    return withTacticScopeMeta(event.id, "hyrox-day", date, day);
   });
 };
 
-export default function HyroxTactic({ event, patch, saving }: TabProps) {
+export default function HyroxTactic({ event, patch, setEvent, saving, writeClientId, openTacticHistory, tacticDraftCopyRef, openWorkspaceTab, focusDay, focusTarget, focusNonce }: TabProps) {
+  const requestedDay = focusDay || "";
   // Youngstars: same tactic editor minus switch schedule + break matrix;
   // breaks are edited in-tactic on every non-external station.
   const ystar = isYoungstars(event.type);
   const STATIONS = stationsFor(event.type);
   const [days, setDays] = useState<HyroxDayPlan[]>(() => buildHyroxDays(event));
-  // Live collaboration — when the workspace poll refreshes event.hyrox, merge it
-  // per-day instead of replacing wholesale: adopt server state only for days with
-  // no unsaved local edits, so nobody's typing is ever reverted. Conflicts keep
-  // the local copy — its autosave wins server-side anyway (last write wins).
-  const syncBaseRef = useRef<Map<string, string> | null>(null);
+  // Live per-day merge with scoped version lineage. Own save echoes advance
+  // versions even when typing continued in-flight; dirty scopes keep the old
+  // base when a remote write arrives, producing a real 409 instead of overwrite.
+  // The merge must NOT run inside a setDays updater: it mutates syncBaseRef as
+  // a side effect, and React may invoke updaters more than once (StrictMode and
+  // concurrent retries). A second invocation would see the already-advanced
+  // base, misclassify the echo as a conflict and permanently preserve stale
+  // local content — exactly the failure this ref-mirror arrangement avoids.
+  const syncBaseRef = useRef(new Map<string, { fp: string; version: number }>());
+  const daysRef = useRef(days);
+  useEffect(() => {
+    daysRef.current = days;
+  }, [days]);
   useEffect(() => {
     const incoming = buildHyroxDays(event);
-    const fps = new Map(incoming.map((d) => [d.date, canon(d)]));
-    const base = syncBaseRef.current;
-    if (!base) {
-      // First run — local state was initialized from the same event, nothing to merge
-      syncBaseRef.current = fps;
-      return;
+    const merged = mergeVersionedScopes(daysRef.current, incoming, syncBaseRef.current, writeClientId);
+    syncBaseRef.current = merged.base;
+    if (merged.changed) setDays(merged.days);
+  }, [event, writeClientId]);
+  const [activeDate, setActiveDate] = useState(() =>
+    days.some((d) => d.date === requestedDay) ? requestedDay : days[0]?.date || ""
+  );
+  const [highlightedCell, setHighlightedCell] = useState("");
+  useEffect(() => {
+    if (!focusTarget) return;
+    let clearFlash: number | undefined;
+    let locate = 0;
+    let attempts = 0;
+    const tryLocate = () => {
+      const el = [...document.querySelectorAll<HTMLElement>("[data-hyrox-cell]")]
+        .find((x) => x.dataset.hyroxCell === focusTarget && x.getClientRects().length > 0);
+      if (!el) {
+        if (++attempts < 12) locate = window.setTimeout(tryLocate, 100);
+        return;
+      }
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      setHighlightedCell(focusTarget);
+      clearFlash = window.setTimeout(() => setHighlightedCell(""), 3500);
+    };
+    locate = window.setTimeout(tryLocate, 80);
+    return () => {
+      window.clearTimeout(locate);
+      if (clearFlash) window.clearTimeout(clearFlash);
+    };
+  }, [focusTarget, focusNonce, activeDate]);
+  // Post-mount deep-link navigation for issue/readiness links triggered while
+  // the editor is already open — select the target HYROX day. focusNonce
+  // retriggers repeat clicks on the same target after manual day navigation.
+  // Render-time adjustment is the documented React pattern for prop-derived
+  // state (no effect cascade).
+  const focusSig = `${focusNonce}|${focusDay}|${focusTarget}`;
+  const [appliedFocusSig, setAppliedFocusSig] = useState(focusSig);
+  if (focusSig !== appliedFocusSig) {
+    setAppliedFocusSig(focusSig);
+    if (focusDay && days.some((d) => d.date === focusDay) && focusDay !== activeDate) {
+      setActiveDate(focusDay);
     }
-    syncBaseRef.current = fps;
-    setDays((local) => {
-      let changed = false;
-      const merged = incoming.map((inc) => {
-        const l = local.find((d) => d.date === inc.date);
-        if (!l) {
-          changed = true;
-          return inc; // day appeared (date range changed remotely)
-        }
-        const incFp = canon(inc);
-        const localFp = canon(l);
-        if (incFp === localFp) return l; // identical — keep object identity, no re-render churn
-        if (incFp === base.get(inc.date)) return l; // server unchanged — local edit in flight
-        if (localFp !== base.get(inc.date)) return l; // conflict — local dirty, keep local
-        changed = true;
-        return inc; // remote change on a clean day — adopt it
-      });
-      return changed ? merged : local;
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [event.hyrox, event.date, event.endDate]);
-  const [activeDate, setActiveDate] = useState(days[0]?.date || "");
+  }
+
+  // Issues analyze the live editor state — not the lagging server mirror.
+  const issueEvent = { ...event, hyrox: days };
+  const navigateToIssue = (issue: TacticIssue) => {
+    openWorkspaceTab?.("tactic", { day: issue.day, focus: issue.focus });
+  };
+
   /** Shift index whose break schedule is open in the fullscreen editor, or null */
   const [breakEdit, setBreakEdit] = useState<number | null>(null);
   /** Station currently selected inside the break editor */
@@ -1079,52 +937,143 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
 
   const day = days.find((d) => d.date === activeDate);
   const tactic = day?.tactic || defaultTactic(STATIONS);
+  const [dirtyScopeIds, setDirtyScopeIds] = useState<Set<string>>(() => new Set());
+  const markScopesDirty = (sids: string[]) => {
+    const wanted = sids.filter(Boolean);
+    if (!wanted.length) return;
+    setDirtyScopeIds((cur) => {
+      const next = new Set(cur);
+      for (const sid of wanted) next.add(sid);
+      return next.size === cur.size ? cur : next;
+    });
+  };
+  const markActiveDirty = () => {
+    markScopesDirty([String(day?._sid || "")]);
+  };
+
+  // Conflict recovery escape hatch: preserve the complete local HYROX day set
+  // before a TL decides whether to reconcile or discard unsaved divergent work.
+  useEffect(() => {
+    if (!tacticDraftCopyRef) return;
+    const copy = async () => copyTextToClipboard(JSON.stringify({
+      kind: "hyrox-tactic-draft",
+      eventId: event.id,
+      eventName: event.name,
+      copiedAt: new Date().toISOString(),
+      note: "Private unsaved editor draft copied after a save conflict. Use for manual recovery; do not paste into public channels.",
+      activeDate,
+      days,
+    }, null, 2));
+    tacticDraftCopyRef.current = copy;
+    return () => {
+      if (tacticDraftCopyRef.current === copy) tacticDraftCopyRef.current = null;
+    };
+  }, [tacticDraftCopyRef, event.id, event.name, activeDate, days]);
 
   // Saves write only days inside the event date range — out-of-range saved days
   // stay visible (amber pill) for recovery but can't be re-persisted.
-  const saveDays = (nextDays: HyroxDayPlan[]) => {
+  const saveDays = (nextDays: HyroxDayPlan[], touchedSids: string | string[] = "", revisionReason = "") => {
     const start = event.date.slice(0, 10);
     const end = (event.endDate || "").slice(0, 10);
     const persisted = start
       ? nextDays.filter((d) => d.date === "" || (d.date >= start && (!end || d.date <= end)))
       : nextDays;
-    // Per-day merge metadata — see TacticTab: stale editors only write the
-    // days they actually changed.
+    // Send the complete local array for merge context, but mark only scopes
+    // this workspace intentionally dirtied. Empty generated skeletons therefore
+    // do not become accidental writes or conflict with another TL's new day.
     const server = event.hyrox || [];
-    patch({
+    const dirtyIds = new Set(dirtyScopeIds);
+    for (const sid of Array.isArray(touchedSids) ? touchedSids : [touchedSids]) {
+      if (sid) dirtyIds.add(sid);
+    }
+    return patch({
       hyrox: persisted,
       hyroxChanged: persisted
-        .filter((d) => !server.some((sd) => sd.date === d.date && JSON.stringify(sd) === JSON.stringify(d)))
-        .map((d) => d.date),
+        .filter((d) => dirtyIds.has(String(d._sid)))
+        .filter((d) => !server.some((sd) => sd._sid === d._sid && canonScopeContent(sd) === canonScopeContent(d)))
+        .map((d) => String(d._sid || "")),
       hyroxBaseKeys: server.map((d) => d.date),
+      ...(revisionReason ? { tacticRevisionReason: revisionReason } : {}),
     });
   };
 
   const setCallTime = (v: string) => {
+    markActiveDirty();
     const nextDays = days.map((d) => (d.date === activeDate ? { ...d, callTime: v } : d));
     setDays(nextDays);
-    saveDays(nextDays);
+    saveDays(nextDays, String(day?._sid || ""));
   };
 
   const setDayNote = (v: string) => {
+    markActiveDirty();
     const nextDays = days.map((d) => (d.date === activeDate ? { ...d, note: v } : d));
     setDays(nextDays);
-    saveDays(nextDays);
+    saveDays(nextDays, String(day?._sid || ""));
   };
 
-  // Photographers only see a day's tactic once it's published
+  // Photographers only see a day's tactic once it's published. Publication is
+  // optimistic inside the editor data (so later autosaves cannot accidentally
+  // revert it), but the control itself reports only pending/confirmed state.
   const published = !!day?.published;
+  const [publishPending, setPublishPending] = useState<{ target: boolean } | null>(null);
+  const confirmedPublished = publishPending ? !publishPending.target : published;
   const togglePublished = () => {
-    const nextDays = days.map((d) => (d.date === activeDate ? { ...d, published: !d.published } : d));
+    if (publishPending) return;
+    const target = !published;
+    const publishDate = activeDate;
+    const nextDays = days.map((d) => (d.date === publishDate ? { ...d, published: target } : d));
+    setPublishPending({ target });
+    markActiveDirty();
     setDays(nextDays);
-    saveDays(nextDays);
+    void saveDays(nextDays, String(day?._sid || ""))
+      .then((ok) => {
+        if (!ok) {
+          setDays((cur) => cur.map((d) => (d.date === publishDate ? { ...d, published: !target } : d)));
+        }
+      })
+      .finally(() => setPublishPending(null));
   };
 
   // Every change auto-saves — no explicit save button
-  const touch = (next: HyroxTactic) => {
+  const touch = (next: HyroxTactic, revisionReason = "") => {
+    markActiveDirty();
     const nextDays = days.map((d) => (d.date === activeDate ? { ...d, tactic: next } : d));
     setDays(nextDays);
-    saveDays(nextDays);
+    saveDays(nextDays, String(day?._sid || ""), revisionReason);
+  };
+
+  /** Persist the authoritative day-level jumper pool. Empty pools are omitted
+      from storage; copies can intentionally touch several independent day
+      scopes in one protected write batch. */
+  const applyJumperUpdates = (updates: Map<string, string[]>) => {
+    const rosterTags = event.photographers.map((p) => (p.acronym || p.name || "").trim()).filter(Boolean);
+    const changedSids: string[] = [];
+    const nextDays = days.map((d) => {
+      const requested = updates.get(d.date);
+      if (requested === undefined) return d;
+      const nextJumpers = normalizeJumperPool(requested, rosterTags);
+      const currentJumpers = normalizeJumperPool(d.jumpers, rosterTags);
+      if (nextJumpers.join("\u0000") === currentJumpers.join("\u0000") && (nextJumpers.length ? Array.isArray(d.jumpers) : d.jumpers === undefined)) return d;
+      const copy = { ...d };
+      if (nextJumpers.length) copy.jumpers = nextJumpers;
+      else delete copy.jumpers;
+      changedSids.push(String(copy._sid || ""));
+      return copy;
+    });
+    if (!changedSids.length) return;
+    markScopesDirty(changedSids);
+    setDays(nextDays);
+    saveDays(nextDays, changedSids);
+  };
+
+  const setDayJumpers = (date: string, jumpers: string[]) => {
+    applyJumperUpdates(new Map([[date, jumpers]]));
+  };
+
+  const copyDayJumpers = (sourceDate: string, targetDates: string[]) => {
+    const rosterTags = event.photographers.map((p) => (p.acronym || p.name || "").trim()).filter(Boolean);
+    const source = normalizeJumperPool(days.find((d) => d.date === sourceDate)?.jumpers, rosterTags);
+    applyJumperUpdates(new Map(targetDates.filter((date) => date !== sourceDate).map((date) => [date, source])));
   };
 
   /** Clone another day's tactic into the active day — shifts, switch groups, breaks */
@@ -1134,7 +1083,7 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
     const cloned: HyroxTactic = JSON.parse(JSON.stringify(src.tactic));
     // Fresh ids so edits to cloned switch groups never touch the source day
     cloned.switchGroups = cloned.switchGroups.map((g) => ({ ...g, id: uid() }));
-    touch(cloned);
+    touch(cloned, "bulk");
   };
 
   /** Clone one shift's station plan + its break table into another shift */
@@ -1144,7 +1093,7 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
     );
     const breaks = [...tactic.breaks];
     if (tactic.breaks[fromIdx]) breaks[toIdx] = JSON.parse(JSON.stringify(tactic.breaks[fromIdx]));
-    touch({ ...tactic, shifts, breaks });
+    touch({ ...tactic, shifts, breaks }, "bulk");
   };
 
   const setShiftStation = (shiftIdx: number, stationIdx: number, patch2: Partial<HyroxStationPlan>) =>
@@ -1181,10 +1130,10 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
   // Break schedules indexed by shift — each station owns its break rows
   const breakRows = (si: number, station: string): HyroxBreakRow[] =>
     tactic.breaks[si]?.rows?.[station] || [];
-  const setBreakRows = (si: number, station: string, list: HyroxBreakRow[]) => {
+  const setBreakRows = (si: number, station: string, list: HyroxBreakRow[], revisionReason = "") => {
     const breaks = [...tactic.breaks];
     breaks[si] = { rows: { ...(breaks[si]?.rows || {}), [station]: list } };
-    touch({ ...tactic, breaks });
+    touch({ ...tactic, breaks }, revisionReason);
   };
   const addBreakRow = (si: number, station: string) =>
     setBreakRows(si, station, [...breakRows(si, station), { start: "", end: "", cover: "" }]);
@@ -1208,7 +1157,7 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
     for (let i = 0; i < crew.length * per; i++) {
       rows.push({ start: hm(t0 + i * mins), end: hm(t0 + (i + 1) * mins), cover: "" });
     }
-    setBreakRows(si, station, rows);
+    setBreakRows(si, station, rows, "generate");
     setFastGen(false);
   };
 
@@ -1242,7 +1191,7 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
       rows[s] = data[s].map((w) => ({ start: w.start, end: w.end, cover: "" }));
     }
     breaks[si] = { rows };
-    touch({ ...tactic, breaks });
+    touch({ ...tactic, breaks }, "bulk");
     setTplOpen(false);
   };
 
@@ -1264,7 +1213,7 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
             return win?.length ? { ...st, breaks: win.map((w) => ({ ...w })) } : st;
           })
     );
-    touch({ ...tactic, shifts });
+    touch({ ...tactic, shifts }, "bulk");
   };
 
   const removeName = (si: number, sti: number, key: "photographers" | "cover" | "ls", name: string) =>
@@ -1272,6 +1221,15 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
 
   /** Source cell of a chip currently being dragged — null when dragging from the Team pool */
   const dragSrcRef = useRef<{ si: number; sti: number; key: "photographers" | "cover" | "ls" } | null>(null);
+
+  const dropTagIntoJumperPool = (tag: string) => {
+    // Dropping into the pool designates the person only. It deliberately does
+    // not remove a source station assignment; the conflict list offers that
+    // as a separate explicit TL action.
+    dragSrcRef.current = null;
+    const current = normalizeJumperPool(day?.jumpers, event.photographers.map((p) => (p.acronym || p.name || "").trim()).filter(Boolean));
+    if (!current.includes(tag)) setDayJumpers(activeDate, [...current, tag]);
+  };
 
   // Tap-to-assign (touch devices can't drag): tap a chip to pick it up,
   // tap a cell to drop it. Reuses dragSrcRef + dropName for move/dedupe.
@@ -1512,18 +1470,40 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
           <button
             type="button"
             onClick={togglePublished}
+            disabled={!!publishPending}
+            aria-busy={!!publishPending}
             title={published ? "Visible on the photographer link — click to hide" : "Hidden from photographers — click to publish"}
-            className={`relative ml-auto flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${published ? "bg-emerald-500" : "bg-slate-300"}`}
+            className={`relative ml-auto flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-70 ${confirmedPublished ? "bg-emerald-500" : "bg-slate-300"}`}
           >
             <span
-              className={`absolute flex h-5 w-5 items-center justify-center rounded-full bg-white shadow transition-transform ${published ? "translate-x-[22px]" : "translate-x-0.5"}`}
+              className={`absolute flex h-5 w-5 items-center justify-center rounded-full bg-white shadow transition-transform ${confirmedPublished ? "translate-x-[22px]" : "translate-x-0.5"}`}
             >
-              {published ? <Eye size={11} className="text-emerald-600" /> : <EyeOff size={11} className="text-slate-400" />}
+              {confirmedPublished ? <Eye size={11} className="text-emerald-600" /> : <EyeOff size={11} className="text-slate-400" />}
             </span>
           </button>
-          <span className={`text-xs font-semibold ${published ? "text-emerald-600" : "text-slate-400"}`}>
-            {published ? "Published" : "Hidden"}
+          <span aria-live="polite" className={`text-xs font-semibold ${publishPending ? "text-blue-600" : published ? "text-emerald-600" : "text-slate-400"}`}>
+            {publishPending ? (publishPending.target ? "Publishing…" : "Unpublishing…") : published ? "Published" : "Hidden"}
           </span>
+          <HyroxRotationGenerator
+            event={event}
+            days={days}
+            writeClientId={writeClientId}
+            saving={saving}
+            onApplied={(next) => setEvent(next)}
+          />
+          <TacticIssues event={issueEvent} onNavigate={navigateToIssue} size="xs" />
+          <button
+            type="button"
+            onClick={() => openTacticHistory?.({
+              scopeType: "hyrox-day",
+              scopeKey: String(day?._sid || ""),
+              label: day?.date ? fmtDate(day.date) : "HYROX day",
+            })}
+            title="Open private revision history for this HYROX day"
+            className="flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <History size={12} /> History
+          </button>
           <label
             title="Pick a day, then download that day's tactic as a styled PDF"
             className="flex items-center gap-1 rounded-md bg-slate-700 px-2 py-1 text-xs font-semibold text-white hover:bg-slate-600"
@@ -1724,7 +1704,11 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {stations.map((st, sti) => (
-                  <tr key={st.station}>
+                  <tr
+                    key={st.station}
+                    data-hyrox-cell={`s${si + 1}r${sti + 1}`}
+                    className={highlightedCell === `s${si + 1}r${sti + 1}` ? "bg-blue-50/70 shadow-[inset_0_0_0_2px_#2563eb]" : ""}
+                  >
                     <td className="px-4 py-1.5 font-medium text-slate-700">
                       {st.station}
                       <NoteEditor
@@ -1744,7 +1728,11 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
           {/* Mobile: stacked station cards instead of the wide table */}
           <div className="space-y-2 px-3 pb-3 sm:hidden">
             {stations.map((st, sti) => (
-              <div key={st.station} className="rounded-lg border border-slate-200">
+              <div
+                key={st.station}
+                data-hyrox-cell={`s${si + 1}r${sti + 1}`}
+                className={`rounded-lg border border-slate-200 ${highlightedCell === `s${si + 1}r${sti + 1}` ? "bg-blue-50/70 shadow-[inset_0_0_0_2px_#2563eb]" : ""}`}
+              >
                 <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-2">
                   <span className="text-sm font-bold text-slate-800">{st.station}</span>
                   <NoteEditor
@@ -2220,6 +2208,18 @@ export default function HyroxTactic({ event, patch, saving }: TabProps) {
             })}
           </div>
         </div>
+        <HyroxJumperPool
+          photographers={event.photographers}
+          days={days}
+          activeDate={activeDate}
+          inRangeDates={inRangeDates}
+          pickedTag={picked && !picked.src ? picked.name : ""}
+          onAssignTag={poolTap}
+          onDropTag={dropTagIntoJumperPool}
+          onChange={setDayJumpers}
+          onCopy={copyDayJumpers}
+          onResolvePrimary={(conflict) => removeName(conflict.shift, conflict.stationIndex, "photographers", conflict.tag)}
+        />
         </aside>
       )}
       </div>

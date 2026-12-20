@@ -55,6 +55,11 @@ const EventSchema = new Schema(
     lifecycleFlag: { type: String, default: "" },
     lifecycleEvaluatedAt: { type: Date, default: null },
     shareSlug: { type: String, unique: true, sparse: true },
+    // SG-09 duplication provenance/idempotency. The unique sparse mutation id
+    // makes retries and double-clicks safe: a second insert with the same id
+    // loses the race and the API returns the originally created event instead.
+    duplicatedFrom: { type: Schema.Types.ObjectId, ref: "Event", default: null },
+    duplicateMutationId: { type: String, unique: true, sparse: true },
     venue: { type: Schema.Types.Mixed, default: {} },
     hotel: { type: Schema.Types.Mixed, default: {} }, // legacy single hotel — migrated to hotels[]
     hotels: { type: [Schema.Types.Mixed], default: [] },
@@ -72,6 +77,26 @@ const EventSchema = new Schema(
     tacticPublished: { type: Boolean, default: false },
     tacticDays: { type: [Schema.Types.Mixed], default: [] },
     tacticManaged: { type: Boolean, default: false },
+    // Legacy flat-tactic concurrency metadata. Multi-day scopes carry their
+    // own bounded metadata inside the day object; public serializers strip it.
+    tacticVersion: { type: Number, default: 0 },
+    tacticWriter: { type: String, default: "" },
+    tacticMutationId: { type: String, default: "" },
+    // Batch-level acknowledgement for idempotent protected tactic writes.
+    // Bounded ring of recent mutation ids — enough for retries without
+    // introducing an unbounded array in the event document.
+    lastTacticMutationId: { type: String, default: "" },
+    tacticMutationAcks: { type: [String], default: [] },
+    // Fencing counter for protected tactic read/merge/write batches. It is not
+    // exposed in DTOs; the writer compares it in the atomic commit filter so a
+    // stalled lock holder cannot overwrite a writer that legitimately took over.
+    tacticWriteFence: { type: Number, default: 0 },
+    // Private event-relative revision-retention maintenance metadata. These are
+    // scheduler hints/audit facts only — deletion decisions are always recomputed
+    // from the live date/endDate and event timezone before cleanup.
+    tacticHistoryRetentionCheckedAt: { type: Date, default: null },
+    tacticHistoryRetentionExpiresAt: { type: Date, default: null },
+    tacticHistoryPurgedAt: { type: Date, default: null },
     hyrox: { type: Schema.Types.Mixed, default: null },
     course: { type: Schema.Types.Mixed, default: null },
     documents: { type: [Schema.Types.Mixed], default: [] },
@@ -109,7 +134,7 @@ const TemplateSchema = new Schema(
 instrumentSchema(TemplateSchema);
 TemplateSchema.index({ title: "text", body: "text", tags: "text" });
 
-// ── File metadata (binary lives in Vercel Blob / local uploads) ────────────
+// ── File metadata (binary lives in Cloudflare R2 / local dev uploads) ────────────
 const FileSchema = new Schema(
   {
     eventId: { type: Schema.Types.ObjectId, ref: "Event", index: true },
@@ -218,6 +243,111 @@ instrumentSchema(AppErrorSchema);
 AppErrorSchema.index({ createdAt: -1 });
 AppErrorSchema.index({ createdAt: 1 }, { expireAfterSeconds: 90 * 86400 });
 
+
+// ── Tactic revision checkpoints ────────────────────────────────────────────
+// Scoped restore points for tactic data only. Snapshots represent the scope
+// BEFORE the mutation and are compressed; routine edits are coalesced by the
+// writer helper rather than creating one document per autosave.
+const TacticRevisionSchema = new Schema(
+  {
+    eventId: { type: Schema.Types.ObjectId, ref: "Event", required: true, index: true },
+    scopeType: { type: String, enum: ["legacy", "tactic-day", "hyrox-day"], required: true },
+    scopeKey: { type: String, required: true },
+    scopeLabel: { type: String, default: "" },
+    schemaVersion: { type: Number, default: 1 },
+    reason: {
+      type: String,
+      enum: ["edit", "structure", "bulk", "destructive", "publish", "unpublish", "restore", "generate"],
+      required: true,
+    },
+    actorId: { type: String, default: "" },
+    actorAcronym: { type: String, default: "" },
+    mutationId: { type: String, required: true },
+    baseVersion: { type: Number, default: 0 },
+    resultVersion: { type: Number, default: 0 },
+    snapshot: { type: Schema.Types.Mixed, required: true },
+    snapshotBytes: { type: Number, default: 0 },
+    storedBytes: { type: Number, default: 0 },
+    // Bounded structural summary (counts + a few labels), generated from
+    // before/after at write time. Never required for old SG-02 revisions.
+    changeSummary: { type: Schema.Types.Mixed, default: null },
+    status: { type: String, enum: ["pending", "committed"], default: "pending", index: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: true } }
+);
+instrumentSchema(TacticRevisionSchema);
+TacticRevisionSchema.index({ eventId: 1, scopeType: 1, scopeKey: 1, createdAt: -1 });
+TacticRevisionSchema.index({ eventId: 1, createdAt: -1 });
+TacticRevisionSchema.index({ eventId: 1, mutationId: 1, scopeType: 1, scopeKey: 1 }, { unique: true });
+// Bounded history is event-relative and enforced by the scheduled application
+// retention cleaner. There is deliberately no createdAt TTL here: the old
+// fixed 180-day policy could delete history too early for long-running event
+// preparation or retain it long after the event-relative deadline. Existing
+// deployments must remove the obsolete createdAt TTL index only through the
+// documented preservation-first operator transition, never automatically.
+
+// ── Tactic write lock ──────────────────────────────────────────────────────
+// One short-lived document per event serializes protected tactic writes across
+// serverless instances. The lock expires even if the writer crashes; expired
+// locks are re-acquired directly without waiting for the TTL sweeper.
+const TacticWriteLockSchema = new Schema(
+  {
+    eventId: { type: Schema.Types.ObjectId, ref: "Event", required: true, unique: true },
+    token: { type: String, required: true },
+    expiresAt: { type: Date, required: true },
+  },
+  { timestamps: false }
+);
+instrumentSchema(TacticWriteLockSchema);
+TacticWriteLockSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+// ── Operational notes ─────────────────────────────────────────────────────
+// Private, append-oriented race-day facts recorded deliberately by authorized
+// TLs. They are event/day scoped and independent from system observations; a
+// confirmation never mutates the underlying plan or a one-shot GPX report.
+const OperationalNoteSchema = new Schema(
+  {
+    eventId: { type: Schema.Types.ObjectId, ref: "Event", required: true, index: true },
+    day: { type: String, required: true },
+    kind: { type: String, enum: ["note", "issue", "confirmation"], required: true },
+    text: { type: String, required: true, maxlength: 500 },
+    targetType: { type: String, enum: ["none", "day", "schedule", "position", "station", "shift"], default: "none" },
+    targetId: { type: String, default: "" },
+    targetLabel: { type: String, default: "" },
+    // Client-generated idempotency key for exact network/double-submit retries.
+    // Sparse because notes written before this hardening have no key.
+    mutationId: { type: String },
+    authorId: { type: String, required: true },
+    authorAcronym: { type: String, default: "" },
+    status: { type: String, enum: ["open", "resolved", "closed"], default: "open", index: true },
+    resolvedBy: { type: String, default: "" },
+    resolvedByAcronym: { type: String, default: "" },
+    resolvedAt: { type: Date, default: null },
+  },
+  { timestamps: { createdAt: true, updatedAt: false } }
+);
+instrumentSchema(OperationalNoteSchema);
+OperationalNoteSchema.index({ eventId: 1, day: 1, createdAt: -1 });
+OperationalNoteSchema.index({ eventId: 1, day: 1, kind: 1, status: 1 });
+OperationalNoteSchema.index(
+  { eventId: 1, mutationId: 1 },
+  { unique: true, partialFilterExpression: { mutationId: { $type: "string" } } }
+);
+
+// Atomic allocation counter for the per-event/day note cap. This avoids a
+// count-then-insert race across serverless instances without embedding an
+// unbounded notes array in the Event document.
+const OperationalNoteCounterSchema = new Schema(
+  {
+    eventId: { type: Schema.Types.ObjectId, ref: "Event", required: true },
+    day: { type: String, required: true },
+    count: { type: Number, default: 0 },
+  },
+  { timestamps: false }
+);
+instrumentSchema(OperationalNoteCounterSchema);
+OperationalNoteCounterSchema.index({ eventId: 1, day: 1 }, { unique: true });
+
 // ── Camera-check submission (photographer check-in log) ────────────────────
 const CameraCheckSubmissionSchema = new Schema(
   {
@@ -262,6 +392,14 @@ export const PageView = mongoose.models.PageView || mongoose.model("PageView", P
 export const ActivityLog =
   mongoose.models.ActivityLog || mongoose.model("ActivityLog", ActivityLogSchema);
 export const AppError = mongoose.models.AppError || mongoose.model("AppError", AppErrorSchema);
+export const TacticRevision =
+  mongoose.models.TacticRevision || mongoose.model("TacticRevision", TacticRevisionSchema);
+export const TacticWriteLock =
+  mongoose.models.TacticWriteLock || mongoose.model("TacticWriteLock", TacticWriteLockSchema);
+export const OperationalNote =
+  mongoose.models.OperationalNote || mongoose.model("OperationalNote", OperationalNoteSchema);
+export const OperationalNoteCounter =
+  mongoose.models.OperationalNoteCounter || mongoose.model("OperationalNoteCounter", OperationalNoteCounterSchema);
 
 // ── LifecycleRun — one document per reconciliation execution ──────────────
 // Health evidence for the lifecycle engine: when it ran, how long it took,
@@ -292,36 +430,51 @@ export const LifecycleRun =
 // telemetry layer writes these exclusively through the buffered flush in
 // src/lib/telemetry.ts — never synchronously in a request critical path.
 
-const reqTTL = Math.max(1, Number(process.env.TELEMETRY_REQUESTS_RETENTION_DAYS ?? "7") || 7) * 86400;
+// Raw rows are diagnostic samples once minute rollups carry the exact aggregates,
+// so their retention is intentionally shorter than the rollup retention.
+const reqTTL = Math.max(1, Number(process.env.TELEMETRY_REQUESTS_RETENTION_DAYS ?? "2") || 2) * 86400;
+const minuteTTL = Math.max(1, Number(process.env.TELEMETRY_MINUTES_RETENTION_DAYS ?? "30") || 30) * 86400;
 const errTTL = Math.max(1, Number(process.env.TELEMETRY_ERRORS_RETENTION_DAYS ?? "30") || 30) * 86400;
 const rumTTL = Math.max(1, Number(process.env.TELEMETRY_RUM_RETENTION_DAYS ?? "30") || 30) * 86400;
 const healthTTL = Math.max(1, Number(process.env.TELEMETRY_HEALTH_RETENTION_DAYS ?? "30") || 30) * 86400;
 
-// Sampled API + DB request timings — the exact-percentile source.
+// Real measured waterfall spans — auth, db operations with actual timings.
+// Bounded per request; no child ObjectIds are needed because spans are never
+// addressed independently.
+const TelemetrySpanSchema = new Schema(
+  {
+    kind: { type: String },
+    name: { type: String },
+    startOffsetMs: { type: Number },
+    durMs: { type: Number },
+    error: { type: Boolean },
+  },
+  { _id: false }
+);
+
+// Sampled API + independent DB operation timings — the raw percentile source.
 const TelemetryRequestSchema = new Schema(
   {
     ts: { type: Date, required: true },
-    route: { type: String, required: true, index: true }, // normalized: /api/events/[id] or db op name
+    // Single-field indexes were removed from this insert-heavy collection:
+    // nothing queries bare route/kind/env/reqId/category (sample drilldowns use
+    // env+kind+route+ts, reconciliation uses env+ts), and each index multiplied
+    // per-insert write cost at volume. The compound indexes below cover all
+    // actual query shapes.
+    route: { type: String, required: true }, // normalized: /api/events/[id] or db op name
     method: { type: String, default: "" },
     status: { type: Number, default: 0 },
     durMs: { type: Number, required: true },
     ok: { type: Boolean, default: true },
-    kind: { type: String, enum: ["api", "db"], required: true, index: true },
+    kind: { type: String, enum: ["api", "db"], required: true },
     bytes: { type: Number, default: 0 },
     op: { type: String, default: "" },
-    env: { type: String, default: "", index: true },
+    env: { type: String, default: "" },
     ver: { type: String, default: "" },
-    reqId: { type: String, default: "", index: true },
+    reqId: { type: String, default: "" },
     eventId: { type: String, default: "" },
-    category: { type: String, default: "", index: true }, // photographer / team-leader / admin / internal / cron / auth / other
-    // real measured waterfall spans — auth, db operations with actual timings. Bounded to 40 per sample.
-    spans: [{
-      kind: { type: String },
-      name: { type: String },
-      startOffsetMs: { type: Number },
-      durMs: { type: Number },
-      error: { type: Boolean },
-    }],
+    category: { type: String, default: "" }, // photographer / team-leader / admin / internal / cron / auth / other
+    spans: [TelemetrySpanSchema],
   },
   { timestamps: false }
 );
@@ -330,7 +483,102 @@ TelemetryRequestSchema.index({ ts: -1 });
 TelemetryRequestSchema.index({ ts: 1 }, { expireAfterSeconds: reqTTL });
 TelemetryRequestSchema.index({ kind: 1, route: 1, ts: -1 });
 TelemetryRequestSchema.index({ env: 1, kind: 1, ts: -1 });
+// Minute reconciliation scans exactly this shape one closed minute at a time.
+// Without the env+ts compound index every hourly pass degrades into a broad
+// timestamp scan across environments.
+TelemetryRequestSchema.index({ env: 1, ts: 1 });
 TelemetryRequestSchema.index({ kind: 1, category: 1, ts: -1 });
+
+// Pre-aggregated per-minute histogram buckets — the bounded monitoring source.
+// Written incrementally at telemetry flush time and repaired by reconciliation
+// passes; the dashboard never scans raw rows for routine aggregates. One small
+// document per (minute, kind, route/op) so document count scales with time and
+// route cardinality, never with request volume.
+const TelemetryMinuteSchema = new Schema(
+  {
+    env: { type: String, required: true },
+    minute: { type: Date, required: true }, // minute-truncated bucket start
+    kind: { type: String, enum: ["api", "db"], required: true },
+    key: { type: String, required: true },  // api: normalized route · db: operation name
+    method: { type: String, default: "" },  // api only
+    category: { type: String, default: "" }, // api only
+    count: { type: Number, default: 0 },
+    errorCount: { type: Number, default: 0 },    // api: status >= 500 · db: failed operation — named errorCount because `errors` is a reserved Mongoose document path
+    clientErrors: { type: Number, default: 0 },  // api: 400-499
+    s2xx: { type: Number, default: 0 },
+    s3xx: { type: Number, default: 0 },
+    s4xx: { type: Number, default: 0 },
+    s5xx: { type: Number, default: 0 },
+    opFail: { type: Number, default: 0 },        // rows with ok === false regardless of status (uploads)
+    slowCount: { type: Number, default: 0 },     // db operations >= 500ms
+    sumMs: { type: Number, default: 0 },
+    maxMs: { type: Number, default: 0 },
+    bytes: { type: Number, default: 0 },
+    hist: { type: Schema.Types.Mixed, default: {} }, // object keys h0..h12 — object paths are atomically $inc-able, positional array paths are not
+    first5xxTs: { type: Date, default: null },
+    lastTs: { type: Date, default: null },
+    // Legacy pre-release marker: a short-lived diagnostic sampling design marked
+    // minutes whose raw rows were incomplete. Those minutes can never be
+    // re-derived exactly, so reconciliation still refuses to replace them.
+    // New ingestion does not sample routine rows and never sets this flag.
+    rawIncomplete: { type: Boolean, default: false },
+    // Monotonic write/reconcile fencing epochs. Raw rows are persisted before
+    // their epoch is allocated; reconciliation allocates a later epoch before
+    // scanning. A replacement may supersede only writes from earlier epochs,
+    // while a write is ignored when the minute was already reconciled at a
+    // later-or-equal epoch. This makes recompute-and-repair converge without
+    // delete/insert races across independent application instances.
+    writerEpoch: { type: Number, default: 0 },
+    reconciledEpoch: { type: Number, default: 0 },
+  },
+  { timestamps: false }
+);
+TelemetryMinuteSchema.index({ env: 1, minute: 1, kind: 1, key: 1, method: 1, category: 1 }, { unique: true });
+TelemetryMinuteSchema.index({ env: 1, kind: 1, minute: 1 });
+TelemetryMinuteSchema.index({ minute: 1 }, { expireAfterSeconds: minuteTTL });
+
+// Single monotonically increasing epoch counter per environment. The atomic
+// increment is the distributed ordering primitive shared by independent
+// application instances; it is not a logical clock or a timestamp.
+const TelemetryEpochSchema = new Schema(
+  {
+    env: { type: String, required: true, unique: true },
+    epoch: { type: Number, required: true, default: 0 },
+  },
+  { timestamps: false }
+);
+
+
+// Durable telemetry-reconciliation progress and lease — one small document per
+// environment. `lastMinute` is the newest minute known to be fully reconciled;
+// persisting it makes recovery after scheduler misses, jitter and process
+// restarts a resume rather than a fixed-window guess. The lease coordinates
+// concurrent application instances so only one reconciles at a time; a crashed
+// holder is recovered when the lease expires.
+const TelemetryReconcileStateSchema = new Schema(
+  {
+    env: { type: String, required: true, unique: true },
+    lastMinute: { type: Date, default: null },
+    leaseUntil: { type: Date, default: null },
+    leaseOwner: { type: String, default: "" },
+    updatedAt: { type: Date, default: null },
+  },
+  { timestamps: false }
+);
+
+// Shared cross-instance cache of the rendered monitoring payload — prevents
+// duplicate aggregation work when several application instances serve the same
+// dashboard. Single-flight is coordinated with the computing lease.
+const MonitoringCacheSchema = new Schema(
+  {
+    key: { type: String, required: true, unique: true }, // env + range
+    payload: { type: Schema.Types.Mixed, default: null },
+    computedAt: { type: Date, default: null },
+    computing: { type: Boolean, default: false },
+    leaseUntil: { type: Date, default: null },
+  },
+  { timestamps: false }
+);
 
 // Fingerprint-grouped error records — one document per distinct error.
 const TelemetryErrorSchema = new Schema(
@@ -359,7 +607,7 @@ TelemetryErrorSchema.index({ fingerprint: 1, env: 1 }, { unique: true });
 TelemetryErrorSchema.index({ last: -1 });
 // Resolved errors expire so the store cannot grow unboundedly; unresolved
 // groups are operational state and persist past the raw retention window.
-TelemetryErrorSchema.index({ last: 1 }, { expireAfterSeconds: errTTL, partialFilterExpression: { resolvedAt: { $ne: null } } });
+TelemetryErrorSchema.index({ last: 1 }, { expireAfterSeconds: errTTL, partialFilterExpression: { resolvedAt: { $type: "date" } } });
 
 // Real-user monitoring samples — web vitals, navigation timings, js errors.
 const TelemetryRumSchema = new Schema(
@@ -405,6 +653,14 @@ export const TelemetryRum =
   mongoose.models.TelemetryRum || mongoose.model("TelemetryRum", TelemetryRumSchema);
 export const TelemetryHealth =
   mongoose.models.TelemetryHealth || mongoose.model("TelemetryHealth", TelemetryHealthSchema);
+export const TelemetryMinute =
+  mongoose.models.TelemetryMinute || mongoose.model("TelemetryMinute", TelemetryMinuteSchema);
+export const TelemetryEpoch =
+  mongoose.models.TelemetryEpoch || mongoose.model("TelemetryEpoch", TelemetryEpochSchema);
+export const TelemetryReconcileState =
+  mongoose.models.TelemetryReconcileState || mongoose.model("TelemetryReconcileState", TelemetryReconcileStateSchema);
+export const MonitoringCache =
+  mongoose.models.MonitoringCache || mongoose.model("MonitoringCache", MonitoringCacheSchema);
 
 // ── incident acknowledgements ──
 // Incidents are DERIVED from telemetry — they don't have their own documents.

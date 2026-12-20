@@ -1,0 +1,44 @@
+{
+  "initial": {
+    "sections": 22,
+    "navLinks": 22,
+    "mobileLinks": 22,
+    "images": 32,
+    "emptyAlt": 0,
+    "focusableAnchors": 67,
+    "demoSwitch": true,
+    "photographerEmpty": true
+  },
+  "anchorClicks": {
+    "tested": 22,
+    "failures": []
+  },
+  "filter": {
+    "present": true,
+    "gpxVisible": [
+      "Files & PDF exports",
+      "Course & Positions",
+      "Send GPX",
+      "Outdoor Operations"
+    ],
+    "allAfterClear": 22
+  },
+  "demoInteraction": {
+    "present": true,
+    "publishedText": true,
+    "emptyGone": true,
+    "resetRestored": true
+  },
+  "mutationRequestsDuringDemo": [],
+  "focus": {
+    "active": "Filter tutorial sections",
+    "focusVisibleChainPossible": true
+  },
+  "failedResources": [
+    [
+      404,
+      "http://localhost:3001/_vercel/insights/script.js"
+    ]
+  ],
+  "analyticsOnlyFailures": true
+}

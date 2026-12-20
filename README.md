@@ -1,8 +1,9 @@
 # Sportograf TL Tool
 
-Internal web app for Sportograf Team Leaders — one place to prepare events and
-share them with photographers: team roster, tactics, course positions, files,
-checklists, camera checks, and a public photographer page per event.
+Independent web app for Sportograf Team Leaders — one place to prepare outdoor,
+HYROX and indoor fitness events, coordinate race-day operations and share the
+approved photographer briefing page. SGTool is not an official Sportograf
+product, photographer portal, payroll system or post-event reporting system.
 
 ## Getting started
 
@@ -13,38 +14,60 @@ npm run seed                 # demo users, event, course, templates
 npm run dev
 ```
 
-Demo logins after seeding: `akt@sportograf.com` / `demo1234`,
-`gip@sportograf.com` / `demo1234`. Photographer demo page:
-`http://localhost:3000/e/sh4ng2026`.
+The seed script prints local-only demo credentials and the photographer demo path when it completes. These accounts are development fixtures, not real accounts.
 
-Useful commands: `npm test` (vitest), `npm run lint`, `npm run build`.
+Useful commands: `npm test` (Vitest), `npm run lint`, `npm run build`.
 
-## What's inside
+## Main capabilities
 
-**Team Leader side** (authenticated):
+**Team Leader workspace** (authenticated):
 
-- Dashboard and event list with lifecycle statuses
-  (planning → ready → live → completed → archived, evaluated automatically —
-  see `docs/lifecycle.md`).
-- Event workspace: Briefing, Information (venue/hotels/rooms), Team (roster,
-  CSV import), Tactic (outdoor spot tables, HYROX shift/station planning,
-  Fitness Indoor), Course & Positions (GPX/KMZ upload, map, position editor,
-  photographer GPS check-in log), Files, Checklist, Camera check, Settings.
-- Bookshelf — reusable briefing/checklist/break templates.
-- Global search across events, positions, templates, files.
-- `/tutorial` — visual user guide inside the app.
-- Admin: account management, Command Center, System & Analytics
-  (see `docs/monitoring.md`).
+- Dashboard, event list and global search; events can be duplicated selectively
+  without copying publication state, live activity, camera checks, GPX logs,
+  notes or revision history.
+- Event lifecycle automation (planning → ready → live → completed) with manual
+  override protection and an Event Readiness panel linking directly to missing
+  blocking or advisory requirements.
+- Workspace tabs for Briefing, Information, Team and equipment, Tactic,
+  Operations (outdoor only), Course & Positions, Files, Checklist, Camera
+  check, HYROX Analysis and Settings.
+- Outdoor row/day tactics and HYROX shift/station tactics, including multi-day
+  workflows, Fitness Indoor row tactics, publication per operational day,
+  templated skeletons, copying and PDF export.
+- Private scoped tactic revision history, field-level comparison, guarded
+  restore and concurrent-edit conflict recovery.
+- Tactic Intelligence checks with direct navigation to affected rows.
+- HYROX rotation generation as a deterministic reviewable proposal with exact
+  coverage constraints, availability/eligibility controls, locks, jumper-pool
+  exclusions, workload preview and explicit apply.
+- Outdoor Operations: selected-day schedule, assignment status, one-shot GPX
+  evidence, camera-check and operational issue triage, TL confirmations and
+  private timestamped notes.
+- Course & Positions for outdoor events: GPX/KMZ import, map layers, position
+  editing, day/submission filters, one-shot hand-camera and LS evidence, audit
+  history, TXT/CSV position-list export and authorized GPX/KML map export.
+- File management with photographer visibility controls, previews and PDF
+  exports; checklist grouping and inline editing.
+- Camera-check review with automatic validation, manual exception handling and
+  denial/resubmission workflow.
+- Bookshelf templates, co-leaders and owner-controlled photographer share-link
+  enable/rotate/revoke.
+- `/tutorial` — workflow reference guide inside the app.
+- Admin: account management, Command Center, System & Analytics.
 
-**Photographer side** (no login): public event page `/e/[slug]` — briefing,
-tactic, positions, files, hotel/room assignments, camera check upload, and
-one-tap GPS check-in (Send GPX) on race day.
+**Photographer page** (no login): public `/e/[slug]` event briefing with the
+published tactic days, positions/course information, team/hotel details and
+visible files supported by that event. It also includes camera check and the
+outdoor Send GPX one-shot location-report workflow. Send GPX is not continuous
+tracking: a submission is a single location fix matched server-side against
+the photographer's published assignment sequence. Private logs, operational
+notes, revision history and TL-only data are not exposed publicly.
 
 ## Tech stack
 
 Next.js (App Router, TypeScript), Tailwind CSS v4, MongoDB via Mongoose,
-Auth.js credentials provider with JWT sessions, Cloudflare R2 for file
-storage (local `public/uploads` fallback in dev), Leaflet for course maps,
+Auth.js credentials provider with JWT sessions, Cloudflare R2 for file storage
+(local `public/uploads` fallback in development), Leaflet for course maps and
 Gemini for camera-check validation.
 
 ## Project structure
@@ -58,12 +81,13 @@ src/
   components/        shared UI + workspace tabs
   lib/               models, lifecycle, geo/gpx, telemetry, storage, …
 scripts/             seed, migrations, operational tooling
-docs/                architecture, deployment, lifecycle, monitoring
+docs/                architecture, operational runbook and UI specification
 ```
 
 ## Documentation
 
-- `docs/architecture.md` — system design, data model, key algorithms
-- `docs/deployment.md` — production deployment and environment variables
-- `docs/lifecycle.md` — automatic event lifecycle engine
-- `docs/monitoring.md` — observability, telemetry, incident detection
+- `TODO.md` — roadmap state and verification evidence
+- `docs/architecture.md` — current technical architecture and data/write-safety model
+- `docs/operations.md` — production configuration, monitoring boundaries,
+  incident recovery, backup/restore and operator verification
+- `docs/UI-SPEC.md` — interface and responsive-design constraints

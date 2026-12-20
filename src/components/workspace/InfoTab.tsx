@@ -20,6 +20,7 @@ import {
 import { cn, uid } from "@/lib/utils";
 import type { HotelInfo, Photographer, RoomAssignment, VenueInfo } from "@/types";
 import type { TabProps } from "./EventWorkspace";
+import EventReadinessPanel from "./EventReadinessPanel";
 import { useLiveState } from "./useLiveState";
 import { useAutosave } from "./autosave";
 
@@ -179,7 +180,7 @@ function RoomBoard({
   );
 }
 
-export default function InfoTab({ event, patch }: TabProps) {
+export default function InfoTab({ event, patch, openWorkspaceTab }: TabProps) {
   const [venue, setVenue] = useLiveState<VenueInfo>(event.venue);
   const [hotels, setHotels] = useLiveState<HotelInfo[]>(event.hotels);
   useAutosave(venue, patch, (val) => ({ venue: val }));
@@ -225,6 +226,8 @@ export default function InfoTab({ event, patch }: TabProps) {
 
   return (
     <div className="mx-auto max-w-4xl space-y-4">
+      <EventReadinessPanel event={event} patch={patch} openWorkspaceTab={openWorkspaceTab} />
+
       {/* ── Venue ── */}
       <Card>
         <CardHeader title="Venue" icon={<Building2 size={15} className="text-blue-600" />} />

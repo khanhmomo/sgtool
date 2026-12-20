@@ -17,6 +17,8 @@ import {
   ExternalLink,
   Share2,
   BarChart3,
+  AlertTriangle,
+  Activity,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui";
@@ -25,18 +27,21 @@ import BriefingTab from "./BriefingTab";
 import InfoTab from "./InfoTab";
 import TeamTab from "./TeamTab";
 import TacticTab from "./TacticTab";
+import OperationsTab from "./OperationsTab";
 import CourseTab from "./CourseTab";
 import FilesTab from "./FilesTab";
 import ChecklistTab from "./ChecklistTab";
 import CameraCheckTab from "./CameraCheckTab";
 import SettingsTab from "./SettingsTab";
 import HyroxAnalysisTab from "./HyroxAnalysisTab";
+import TacticHistory, { type TacticHistoryLaunch } from "./TacticHistory";
 
 const TABS = [
   { id: "briefing", label: "Briefing", icon: Megaphone },
   { id: "info", label: "Information", icon: Building2 },
   { id: "team", label: "Team", icon: Users },
   { id: "tactic", label: "Tactic", icon: Target },
+  { id: "operations", label: "Operations", icon: Activity },
   { id: "course", label: "Course & Positions", icon: Route },
   { id: "files", label: "Files", icon: FolderOpen },
   { id: "checklist", label: "Checklist", icon: CheckSquare },
@@ -47,24 +52,74 @@ const TABS = [
 
 export type TabId = (typeof TABS)[number]["id"];
 
+// Random ids are created in component state (not module state) so navigating
+// away and back cannot make two workspace instances look like one serialized
+// writer. The value is never rendered, so server/client differences do not
+// affect hydration; it only lets serialized saves recognize their own echoes.
+function createWriteClientId() {
+  const c = globalThis.crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  if (c?.getRandomValues) {
+    const b = c.getRandomValues(new Uint8Array(16));
+    return `w${[...b].map((x) => x.toString(16).padStart(2, "0")).join("")}`;
+  }
+  return "workspace-client";
+}
+
 export interface TabProps {
   event: EventDTO;
   patch: (fields: Partial<EventDTO>) => Promise<boolean>;
   setEvent: React.Dispatch<React.SetStateAction<EventDTO>>;
   saving: boolean;
+  /** Per-workspace writer id used by tactic scoped optimistic concurrency */
+  writeClientId: string;
+  /** Open the private tactic-history drawer, preferably focused on this scope */
+  openTacticHistory?: (scope?: TacticHistoryLaunch) => void;
+  /** Tactic editors register a best-effort local-draft copy operation for conflict recovery */
+  tacticDraftCopyRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
+  /** Switch workspace tab in-place while preserving a shareable ?tab=/&day=/&focus= deep link */
+  openWorkspaceTab?: (tab: TabId, options?: { day?: string; focus?: string }) => void;
+  /** One-shot day focus carried by editor deep links */
+  focusDay?: string;
+  /** One-shot row/station focus carried by editor deep links */
+  focusTarget?: string;
+  /** Increments on every focused deep link — lets editors re-react when the
+      same target is navigated to twice in a row within one mounted session */
+  focusNonce?: number;
 }
 
 export default function EventWorkspace({
   event: initial,
   files: initialFiles,
   initialTab,
+  initialDay,
+  initialFocus,
 }: {
   event: EventDTO;
   files: FileDTO[];
   initialTab?: string;
+  initialDay?: string;
+  initialFocus?: string;
 }) {
   const router = useRouter();
-  const [event, setEvent] = useState<EventDTO>(initial);
+  const [event, setEventState] = useState<EventDTO>(initial);
+  // Large course geometry is lazy-loaded. Server snapshots that omit it still
+  // carry courseUpdatedAt; while that revision is unchanged, preserve the
+  // already-loaded object instead of either discarding it or refetching it.
+  const setEvent: React.Dispatch<React.SetStateAction<EventDTO>> = useCallback((value) => {
+    setEventState((cur) => {
+      const next = typeof value === "function" ? (value as (old: EventDTO) => EventDTO)(cur) : value;
+      if (next.courseOmitted && cur.course && (cur.courseUpdatedAt || "") === (next.courseUpdatedAt || "")) {
+        return { ...next, course: cur.course, courseOmitted: false };
+      }
+      return next;
+    });
+  }, []);
+  const eventRef = useRef(event);
+  useEffect(() => {
+    eventRef.current = event;
+  }, [event]);
+  const [writeClientId] = useState(createWriteClientId);
   const [files, setFiles] = useState<FileDTO[]>(initialFiles);
   // Always initialize deterministically (server === client) — the localStorage
   // fallback is applied in an effect after mount to avoid hydration mismatch
@@ -81,19 +136,46 @@ export default function EventWorkspace({
     } catch {}
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const setTab = useCallback(
-    (t: TabId) => {
+  const [focusDay, setFocusDay] = useState(initialDay || "");
+  const [focusTarget, setFocusTarget] = useState(initialFocus || "");
+  const [focusNonce, setFocusNonce] = useState(0);
+  const openWorkspaceTab = useCallback(
+    (t: TabId, options: { day?: string; focus?: string } = {}) => {
       setTabState(t);
-      // Persist so a reload lands on the same tab (URL + client-side fallback)
-      window.history.replaceState(null, "", `?tab=${t}`);
+      setFocusDay(options.day || "");
+      setFocusTarget(options.focus || "");
+      if (options.day || options.focus) setFocusNonce((n) => n + 1);
+      // Persist so a reload lands on the same tab. Day/row focus is part of the
+      // URL only while it is the target of an actionable deep link; ordinary tab
+      // navigation clears it instead of pinning stale editor state.
+      const params = new URLSearchParams({ tab: t });
+      if (options.day) params.set("day", options.day);
+      if (options.focus) params.set("focus", options.focus);
+      window.history.replaceState(null, "", `?${params.toString()}`);
       try {
         localStorage.setItem(`tl-tab-${event.id}`, t);
       } catch {}
     },
     [event.id]
   );
+  const setTab = useCallback(
+    (t: TabId) => openWorkspaceTab(t),
+    [openWorkspaceTab]
+  );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const [saveConflict, setSaveConflict] = useState<{
+    error: string;
+    conflicts: { scopeType: TacticHistoryLaunch["scopeType"]; scopeKey: string; baseVersion: number; currentVersion: number | null; message: string }[];
+  } | null>(null);
+  const [conflictNotice, setConflictNotice] = useState("");
+  const [historyState, setHistoryState] = useState<{ open: boolean; initial: TacticHistoryLaunch | null }>({ open: false, initial: null });
+  const [tacticResetKey, setTacticResetKey] = useState(0);
+  const tacticDraftCopyRef = useRef<(() => Promise<boolean>) | null>(null);
+
+  const openTacticHistory = useCallback((scope?: TacticHistoryLaunch) => {
+    setHistoryState({ open: true, initial: scope || null });
+  }, []);
 
   // Share link actions — live in the tab bar now that the overview tab is gone
   const [copied, setCopied] = useState(false);
@@ -120,11 +202,12 @@ export default function EventWorkspace({
     }
   }
 
-  // HYROX + Fitness Indoor have no course/GPX — hide the map tab entirely
+  // HYROX + Fitness Indoor have no course/GPX operations surface — hide those
+  // outdoor-only tabs entirely while retaining Tactic and Analysis.
   const noCourse = /hyrox|fitness\s*indoor/i.test(event.type);
   const isHyrox = /hyrox/i.test(event.type);
   const visibleTabs = TABS.filter(
-    (t) => !(t.id === "course" && noCourse) && !(t.id === "analysis" && !isHyrox)
+    (t) => !((t.id === "course" || t.id === "operations") && noCourse) && !(t.id === "analysis" && !isHyrox)
   );
 
   // Count of in-flight PATCHes — live polling never applies server state while
@@ -163,16 +246,42 @@ export default function EventWorkspace({
           setSaveError("");
           let ok = false;
           try {
-            const res = await fetch(`/api/events/${event.id}`, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(batch),
-            });
-            const data = await res.json();
-            if (!res.ok) {
-              setSaveError(data.error || "Save failed.");
+            // One mutation id per logical batch. A network/5xx retry reuses it;
+            // the server acknowledges an already-committed duplicate instead of
+            // applying tactic changes twice. Stale-scope 409s are not retried.
+            const mutationId = globalThis.crypto?.randomUUID?.() || `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+            const writeBatch = { ...batch, writeClientId, writeMutationId: mutationId };
+            let res: Response | null = null;
+            let data: { error?: string; event?: EventDTO; retryable?: boolean; conflict?: boolean; conflicts?: { scopeType: TacticHistoryLaunch["scopeType"]; scopeKey: string; baseVersion: number; currentVersion: number | null; message: string }[] } = {};
+            for (let attempt = 0; attempt < 2; attempt++) {
+              try {
+                res = await fetch(`/api/events/${event.id}?course=0`, {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(writeBatch),
+                });
+                data = await res.json().catch(() => ({}));
+              } catch {
+                res = null;
+                data = {};
+              }
+              if (res?.ok) break;
+              const retryable = !res || res.status >= 500 || (res.status === 409 && !!data.retryable);
+              if (!retryable || attempt === 1) break;
+              await new Promise((r) => setTimeout(r, 350));
+            }
+            if (!res?.ok) {
+              if (res?.status === 409 && Array.isArray(data.conflicts) && data.conflicts.length) {
+                setSaveConflict({
+                  error: data.error || "This tactic changed on the server after your edit started.",
+                  conflicts: data.conflicts,
+                });
+                setConflictNotice("");
+              } else {
+                setSaveError(data.error || "Save failed. Check your connection.");
+              }
             } else {
-              setEvent(data.event);
+              if (data.event) setEvent(data.event);
               ok = true;
             }
           } catch {
@@ -189,17 +298,25 @@ export default function EventWorkspace({
 
       return promise;
     },
-    [event.id]
+    [event.id, writeClientId, setEvent]
   );
 
-  // Live collaboration — poll the event every 3s so other team leaders' edits
-  // appear automatically. Skipped while hidden or while a save is in flight;
-  // applied only when updatedAt actually changed, so idle polls cost no re-render.
+  // Live collaboration — poll a tiny revision probe every 3s so other team
+  // leaders' edits appear automatically. Skipped while hidden or while a save
+  // is in flight; unchanged revisions cost no full payload and no re-render.
   useEffect(() => {
     const timer = setInterval(async () => {
       if (document.hidden || inFlightRef.current > 0) return;
       try {
-        const res = await fetch(`/api/events/${event.id}`, { cache: "no-store" });
+        // Cheap revision probe first: idle collaboration ticks transfer a few
+        // dozen bytes instead of the complete embedded event/course document.
+        // Only a changed revision performs the existing full-event fetch.
+        const probe = await fetch(`/api/events/${event.id}?probe=1`, { cache: "no-store" });
+        if (!probe.ok) return;
+        const revision = await probe.json().catch(() => ({}));
+        if (!revision.updatedAt || revision.updatedAt === eventRef.current.updatedAt) return;
+        const includeCourse = (revision.courseUpdatedAt || "") !== (eventRef.current.courseUpdatedAt || "");
+        const res = await fetch(`/api/events/${event.id}?course=${includeCourse ? "1" : "0"}`, { cache: "no-store" });
         if (!res.ok) return;
         const data = await res.json();
         if (!data.event || inFlightRef.current > 0) return;
@@ -209,10 +326,47 @@ export default function EventWorkspace({
       }
     }, 3000);
     return () => clearInterval(timer);
-  }, [event.id]);
+  }, [event.id, setEvent]);
 
-  const props: TabProps = { event, patch, setEvent, saving };
+  const props: TabProps = { event, patch, setEvent, saving, writeClientId, openTacticHistory, tacticDraftCopyRef, openWorkspaceTab, focusDay, focusTarget, focusNonce };
   const activeTab = visibleTabs.some((t) => t.id === tab) ? tab : "info";
+
+  function conflictScopeLabel(c: { scopeType: TacticHistoryLaunch["scopeType"]; scopeKey: string }) {
+    if (c.scopeType === "legacy") return "Legacy tactic";
+    const list = c.scopeType === "hyrox-day" ? event.hyrox || [] : event.tacticDays || [];
+    const found = list.find((d) => String(d._sid || "") === c.scopeKey);
+    return (found && "label" in found ? found.label : "") || found?.date || "Tactic day";
+  }
+
+  async function copyConflictDraft() {
+    const copy = tacticDraftCopyRef.current;
+    if (!copy) {
+      setConflictNotice("The tactic editor is not open, so no local draft copy is available.");
+      return;
+    }
+    const ok = await copy();
+    setConflictNotice(ok
+      ? "Local tactic draft copied. Keep it somewhere safe before reconciling or discarding it."
+      : "Copy failed. Select and copy important edits manually before discarding anything.");
+  }
+
+  async function discardConflictDraft() {
+    const scopeNames = saveConflict?.conflicts.map((c) => conflictScopeLabel(c)).join(", ") || "the affected tactic";
+    if (!window.confirm(
+      `Discard all unsaved tactic edits in this workspace and reload the server version?\n\nAffected: ${scopeNames}. Already-saved team edits are not affected. Copy your local draft first if you may need it.`
+    )) return;
+    try {
+      const res = await fetch(`/api/events/${event.id}?course=0`, { cache: "no-store" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.event) setEvent(data.event);
+    } catch {
+      // Even if the refresh fails, remounting from the latest polled server
+      // mirror is safer than keeping a silently divergent local copy.
+    }
+    setTacticResetKey((n) => n + 1);
+    setSaveConflict(null);
+    setConflictNotice("");
+  }
 
   return (
     <div>
@@ -273,7 +427,8 @@ export default function EventWorkspace({
       {activeTab === "briefing" && <BriefingTab {...props} />}
       {activeTab === "info" && <InfoTab {...props} />}
       {activeTab === "team" && <TeamTab {...props} />}
-      {activeTab === "tactic" && <TacticTab {...props} />}
+      {activeTab === "tactic" && <TacticTab key={tacticResetKey} {...props} />}
+      {activeTab === "operations" && !noCourse && <OperationsTab {...props} />}
       {activeTab === "course" && !noCourse && <CourseTab {...props} />}
       {activeTab === "files" && <FilesTab {...props} files={files} setFiles={setFiles} />}
       {activeTab === "checklist" && <ChecklistTab {...props} />}
@@ -281,6 +436,53 @@ export default function EventWorkspace({
       {activeTab === "analysis" && isHyrox && <HyroxAnalysisTab {...props} />}
       {activeTab === "settings" && (
         <SettingsTab {...props} onDeleted={() => router.push("/dashboard")} />
+      )}
+
+      {saveConflict && (
+        <div className="fixed bottom-3 right-3 z-40 w-[calc(100vw-1.5rem)] max-w-md rounded-lg border border-amber-300 bg-white shadow-xl" role="alertdialog" aria-labelledby="tactic-conflict-title">
+          <div className="border-b border-amber-100 px-3 py-2">
+            <h3 id="tactic-conflict-title" className="flex items-center gap-2 text-sm font-semibold text-amber-900">
+              <AlertTriangle size={15} className="text-amber-600" /> Tactic save conflict
+            </h3>
+          </div>
+          <div className="space-y-2 px-3 py-3 text-xs text-slate-600">
+            <p>{saveConflict.error} Your unsaved local edits are still in the editor and were not overwritten.</p>
+            <div className="space-y-1 rounded-md bg-amber-50 p-2">
+              {saveConflict.conflicts.map((c, i) => (
+                <div key={`${c.scopeType}:${c.scopeKey}:${i}`} className="flex flex-wrap gap-x-2">
+                  <span className="font-semibold text-slate-800">{conflictScopeLabel(c)}</span>
+                  <span>your base v{c.baseVersion}</span>
+                  <span>server {c.currentVersion === null ? "deleted" : `v${c.currentVersion}`}</span>
+                </div>
+              ))}
+            </div>
+            <p>Review the newer server version before reconciling. Copy preserves your local draft for manual recovery; discarding requires confirmation and never overwrites the server version.</p>
+            {conflictNotice && <p className="rounded-md bg-blue-50 px-2 py-1.5 text-blue-700">{conflictNotice}</p>}
+            <div className="flex flex-wrap justify-end gap-1.5 pt-1">
+              <Button size="xs" variant="ghost" onClick={() => setSaveConflict(null)}>Keep editing</Button>
+              <Button size="xs" variant="outline" onClick={copyConflictDraft}>Copy local draft</Button>
+              <Button size="xs" variant="outline" onClick={() => {
+                const first = saveConflict.conflicts[0];
+                setTab("tactic");
+                if (first) openTacticHistory({ scopeType: first.scopeType, scopeKey: first.scopeKey });
+                else openTacticHistory();
+              }}>Review history</Button>
+              <Button size="xs" variant="danger" onClick={discardConflictDraft}>Discard draft…</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {historyState.open && (
+      <TacticHistory
+        key={`${event.id}:${historyState.initial?.scopeType || "all"}:${historyState.initial?.scopeKey || "all"}`}
+        event={event}
+        open={historyState.open}
+        initialScope={historyState.initial}
+        writeClientId={writeClientId}
+        onClose={() => setHistoryState((cur) => ({ ...cur, open: false }))}
+        onRestored={(next) => setEvent(next)}
+      />
       )}
     </div>
   );

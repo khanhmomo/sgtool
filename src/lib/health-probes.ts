@@ -5,6 +5,7 @@
  * they never fabricate health.
  */
 import { performance } from "perf_hooks";
+import { loadtestStorageConfig } from "./loadtest-mocks";
 
 export interface ProbeResult {
   service: string;
@@ -46,12 +47,32 @@ export async function probeDatabase(): Promise<ProbeResult> {
  * configured) storage is the filesystem, which needs no network probe.
  */
 export async function probeStorage(): Promise<ProbeResult> {
-  const base = process.env.R2_PUBLIC_BASE_URL;
-  if (!base) {
-    return { service: "storage", ok: true, durMs: 0, detail: "local-fs (dev mode)" };
+  const { r2ConfigurationState } = await import("./storage");
+  const { localFilesystemStorageAllowed } = await import("./runtime-env");
+  const config = r2ConfigurationState();
+  const mockStorage = loadtestStorageConfig();
+  if (config !== "configured" && mockStorage) {
+    const r = await timed(async () => {
+      const res = await fetch(`${mockStorage.publicBase}/seed.pdf`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`mock storage endpoint HTTP ${res.status}`);
+      await res.arrayBuffer();
+    });
+    return { service: "storage", ...r };
   }
+  if (config !== "configured") {
+    if (localFilesystemStorageAllowed() && config === "missing") {
+      return { service: "storage", ok: true, durMs: 0, detail: "local-fs (dev mode)" };
+    }
+    return {
+      service: "storage",
+      ok: false,
+      durMs: 0,
+      detail: config === "partial" ? "R2 configuration incomplete" : "R2 is not configured for this serverless runtime",
+    };
+  }
+  const base = process.env.R2_PUBLIC_BASE_URL;
   const r = await timed(async () => {
-    const res = await fetch(base, { method: "HEAD", cache: "no-store" });
+    const res = await fetch(base!, { method: "HEAD", cache: "no-store" });
     // 404/403 still prove reachability — only network failure or 5xx means trouble
     if (res.status >= 500) throw new Error(`storage endpoint HTTP ${res.status}`);
   });

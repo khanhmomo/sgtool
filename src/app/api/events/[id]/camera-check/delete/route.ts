@@ -28,7 +28,7 @@ async function POST_handler(req: Request, ctx: Ctx) {
   const sub = await CameraCheckSubmission.findOne({ _id: submissionId, source: id });
   if (!sub) return NextResponse.json({ error: "Submission not found" }, { status: 404 });
 
-  // Remove every stored photo object (blob or local disk), then the document
+  // Remove every stored photo object (R2 or local dev disk), then the document
   const urls = ((sub.cameras || []) as { photos?: { url: string }[] }[]).flatMap((c) =>
     (c.photos || []).map((p) => p.url)
   );

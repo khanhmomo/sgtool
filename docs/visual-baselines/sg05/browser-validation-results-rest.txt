@@ -1,0 +1,29 @@
+2026-12-19T05:26:19.591Z
+PASS HYROX workspace renders
+PASS HYROX/indoor scope hides Operations tab
+PASS HYROX/indoor scope hides Course tab
+PASS screenshot operations-hyrox-scope-hidden-1440x900.png
+PASS operations renders at mobile 390×844
+PASS day context readable at mobile 390
+PASS indicators readable at mobile 390
+PASS actions readable at mobile 390
+PASS mobile 390×844: no horizontal document overflow — {"inner":390,"doc":390,"body":390,"client":390}
+PASS screenshot operations-mobile-390x844.png
+PASS operations renders at mobile 360×800
+PASS day context readable at mobile 360
+PASS indicators readable at mobile 360
+PASS actions readable at mobile 360
+PASS mobile 360×800: no horizontal document overflow — {"inner":360,"doc":360,"body":360,"client":360}
+PASS screenshot operations-mobile-360x800.png
+PASS public photographer page renders desktop
+PASS public photographer desktop hides operational notes
+PASS public photographer desktop hides private action-required panel
+PASS public photographer desktop: no horizontal document overflow — {"inner":1280,"doc":1280,"body":1280,"client":1280}
+PASS screenshot public-photographer-regression-desktop-1280x720.png
+PASS public photographer page renders mobile
+PASS public photographer mobile hides operational notes
+PASS public photographer mobile hides private action-required panel
+PASS public photographer mobile: no horizontal document overflow — {"inner":390,"doc":390,"body":390,"client":390}
+PASS screenshot public-photographer-regression-mobile-390x844.png
+PASS no browser page errors or console errors
+PASS no failed application resource responses

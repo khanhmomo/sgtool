@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { DocsNav, DocImage, MarkList, Section, Sub, type NavGroup } from "@/components/tutorial/guide/docs";
-import { Tip, Warning, Note, Advanced, Flow, FlowNode, FlowArrow, Comparison } from "@/components/tutorial/visuals";
+import { Tip, Warning, Note, Advanced, Flow, FlowNode, FlowArrow, Comparison, Steps, Step, ExpectedResult } from "@/components/tutorial/visuals";
 
 const PublishDemo = dynamic(() => import("@/components/tutorial/demos/PublishDemo"), {
   loading: () => <div className="h-64 animate-pulse rounded-xl bg-slate-100" />,
@@ -10,646 +10,923 @@ const PublishDemo = dynamic(() => import("@/components/tutorial/demos/PublishDem
 
 export const NAV_GROUPS: NavGroup[] = [
   {
-    group: "Getting started",
+    group: "Get oriented",
     items: [
-      { id: "start", label: "Account & autosave" },
-      { id: "events", label: "Events & navigation" },
-    ],
-  },
-  {
-    group: "Creating events",
-    items: [
+      { id: "start", label: "Saving & collaboration" },
+      { id: "events", label: "Events & duplication" },
       { id: "create", label: "Create an event" },
-      { id: "types", label: "Event types" },
-      { id: "workspace", label: "Workspace tabs" },
-      { id: "lifecycle", label: "Status & lifecycle" },
+      { id: "workspace", label: "Workspace by type" },
+      { id: "readiness", label: "Readiness & lifecycle" },
     ],
   },
   {
-    group: "Preparing the event",
+    group: "Build the event",
     items: [
       { id: "briefing", label: "Briefing" },
       { id: "info", label: "Venue, hotels & rooms" },
-      { id: "team", label: "Team & CSV import" },
+      { id: "team", label: "Team & equipment" },
       { id: "checklist", label: "Checklist & Bookshelf" },
+      { id: "files", label: "Files & PDF exports" },
     ],
   },
   {
-    group: "Tactics",
+    group: "Build the tactic",
     items: [
       { id: "tactic-outdoor", label: "Outdoor tactic" },
       { id: "tactic-hyrox", label: "HYROX tactic" },
-      { id: "tactic-fitness", label: "Fitness Indoor" },
+      { id: "rotation", label: "HYROX rotations" },
+      { id: "issues", label: "Tactic Intelligence" },
+      { id: "history", label: "History & conflicts" },
     ],
   },
   {
-    group: "Course & files",
+    group: "Course & race day",
     items: [
       { id: "course", label: "Course & Positions" },
-      { id: "files", label: "Files & visibility" },
+      { id: "send-gpx", label: "Send GPX" },
+      { id: "operations", label: "Outdoor Operations" },
+      { id: "camera-check", label: "Camera check" },
     ],
   },
   {
-    group: "Sharing & race day",
+    group: "Share & maintain",
     items: [
       { id: "sharing", label: "Sharing & publishing" },
-      { id: "camera-check", label: "Camera check" },
-      { id: "send-gpx", label: "Send GPX" },
-      { id: "settings", label: "Settings" },
-      { id: "tips", label: "Search & tips" },
+      { id: "settings", label: "Settings & access" },
+      { id: "reference", label: "Behavior reference" },
     ],
   },
 ];
 
 // plain-text per section for the nav filter
 export const SEARCH_INDEX: Record<string, string> = {
-  start: "login account acronym autosave saving indicator error",
-  events: "events list filters sort dashboard ownership co-leaders",
-  create: "new event create name type organizer dates location best-of",
-  types: "hyrox fitness indoor outdoor ironman marathon trail bike obstacle editor differences",
-  workspace: "tabs briefing information team tactic course files checklist camera settings photographer view copy link",
-  lifecycle: "status planning ready live completed archived automatic manual override timezone",
-  briefing: "markdown welcome note preview bookshelf template import",
-  info: "venue address google maps meeting point hotel accommodation room assignments drag chips",
-  team: "roster photographer acronym equipment cameras lenses csv import duplicate merge",
-  checklist: "checklist groups progress card memory bookshelf templates",
-  "tactic-outdoor": "spot table date tabs categories call time day note copy day ironman skeleton publish reorder arrival lens",
-  "tactic-hyrox": "shifts stations skierg wall ball cover jumper ls local support breaks break schedule switch rotation analysis",
-  "tactic-fitness": "fitness indoor station template ls column",
-  course: "gpx kmz course legs positions map elevation copy km coordinates pre-spots scouting",
-  files: "upload files pdf visibility hidden eye preview category",
-  sharing: "share link publish photographer view rotate revoke visibility",
-  "camera-check": "camera check clock sync challenge code validation accept deny review submission",
-  "send-gpx": "gps check-in hand camera light sensor ls spot log accuracy",
-  settings: "event details status co-leaders team leaders share rotate revoke delete danger zone ownership",
-  tips: "global search mistakes troubleshooting save failed conflict best practice",
+  start: "login account acronym autosave saving collaboration live co-leader notification",
+  events: "events list filters sort dashboard duplicate copy event sections overflow",
+  create: "new event create name type organizer dates location best-of duplication",
+  workspace: "tabs briefing information team tactic operations course files checklist camera analysis settings event types",
+  readiness: "event readiness lifecycle status planning ready live completed archived automatic manual override timezone blocking advisory",
+  briefing: "markdown briefing preview bookshelf template import photographer public",
+  info: "venue address google maps meeting point hotel accommodation room assignments drag chips timezone coordinates",
+  team: "roster photographer acronym equipment cameras lenses flashes remote csv import duplicate merge station fit eligibility",
+  checklist: "checklist groups inline edit progress memory card bookshelf templates breaks",
+  files: "upload files pdf jpg png webp gpx visibility hidden eye preview category tactic hotel pdf offline export",
+  "tactic-outdoor": "outdoor spot table date tabs categories call time day note copy day ironman skeleton publish reorder arrival lens fitness indoor",
+  "tactic-hyrox": "hyrox shifts stations skierg wall ball cover jumper ls local support breaks break schedule switch multi day shift youngstars analysis",
+  rotation: "generate rotations configure review apply exact coverage jumper pool eligibility availability locks workload proposal published warning",
+  issues: "tactic intelligence issues conflict warning advisory go to row overlap unknown acronym lens unmanned station duplicate",
+  history: "revision history comparison restore safe restore conflict recovery copy local draft retention publication",
+  course: "course positions gpx kmz import export layers position list day filter submission state txt csv copy kml one-shot audit",
+  "send-gpx": "send gpx one-shot location report automatic matching hand camera ls naming sequence ambiguity confirmation accuracy assignment date submission timestamp tracking",
+  operations: "operations outdoor only race day schedule position overview action required notes confirmations issues camera gpx evidence",
+  "camera-check": "camera check clock sync challenge code validation accept deny revoke resubmission automatic email exception",
+  sharing: "share link publish photographer view rotate revoke visibility autosave notification restore published tactic",
+  settings: "event details status manual automatic co-leaders team leaders share rotate revoke delete danger zone ownership",
+  reference: "behavior rules retention timezone one-shot tracking operations outdoor notifications publication restore jumper sequence assignment timestamp",
 };
+
+function StepGrid({ children }: { children: React.ReactNode }) {
+  return <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">{children}</div>;
+}
 
 export default function TutorialGuide() {
   return (
     <div className="flex flex-col lg:flex-row lg:items-start lg:gap-8">
       <DocsNav groups={NAV_GROUPS} searchIndex={SEARCH_INDEX} />
 
-      <div className="min-w-0 max-w-5xl flex-1 space-y-10 pb-10">
-        {/* GETTING STARTED */}
-        <Section id="start" title="Account & autosave" intro="SGTool is where you prepare events and share them with your photographers. Two things to know before anything else.">
-          <div className="space-y-3 text-sm leading-relaxed text-slate-600">
-            <p>
-              <b>Your acronym</b> (e.g. <b>AKT</b>) is your identity across the tool — it is what you assign to
-              spots in the tactic, what photographers see next to names, and what they type for camera checks
-              and GPS check-ins.
-            </p>
-            <p>
-              <b>Everything autosaves.</b> There is no save button anywhere in the event workspace. Every change
-              is written about a second after you stop typing. Watch the tab bar:
-            </p>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
-              <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[11px] font-bold text-blue-600">Saving…</span>
-              <span className="ml-2 text-xs text-slate-500">a change is being written — disappears when stored</span>
-            </div>
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5">
-              <span className="rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-bold text-red-600">Save failed</span>
-              <span className="ml-2 text-xs text-red-700">your last change did not reach the server — check connectivity before editing on</span>
-            </div>
-          </div>
-          <Tip>
-            Co-leaders can edit the same event simultaneously — the workspace refreshes itself every few
-            seconds with their changes, and field-level merging means editing the roster while a co-leader
-            edits the tactic does not collide.
-          </Tip>
-        </Section>
+      <div className="min-w-0 flex-1 space-y-10">
+        <Section
+          id="start"
+          title="Saving, autosave and collaboration"
+          intro="SGTool saves workspace edits automatically, but save state and publication state are different things."
+        >
+          <StepGrid>
+            <Steps>
+              <Step n={1} title="Edit normally">
+                Most fields save automatically after you change them. While a write is in flight, <b>Saving…</b> appears in the workspace tab bar.
+              </Step>
+              <Step n={2} title="Check the tab bar before leaving">
+                When <b>Saving…</b> disappears, the currently queued writes have completed. A red save error means the server did not accept the write — do not assume the change is safe.
+              </Step>
+              <Step n={3} title="Let live collaboration catch up">
+                The workspace uses a lightweight revision probe and reloads changed event data automatically. Independent edits by co-leaders are preserved; overlapping stale tactic edits open the conflict recovery dialog described in <a className="font-semibold text-blue-700" href="#history">History & conflicts</a>.
+              </Step>
+            </Steps>
+          </StepGrid>
 
-        <Section id="events" title="Events & navigation" intro="The events list is your home base: upcoming first, completed and archived below, with search, status filters, and sorting.">
-          <DocImage
-            shot="events-list"
-            caption="Events — each card shows the date, type, location, status badge, and team acronyms. New event creates one."
-            priority
-          />
-          <div className="space-y-2 text-sm leading-relaxed text-slate-600">
-            <p>
-              <b>Ownership and co-leaders.</b> The event creator is the owner; co-leaders added in Settings get
-              full edit access. Your dashboard shows everything you own or co-lead.
-            </p>
-            <p>
-              The magnifier in the top navigation is <b>global search</b> across event names, locations, and
-              organizers — the fastest way back to an event when you manage many.
-            </p>
-          </div>
-        </Section>
+          <Flow>
+            <FlowNode tone="accent">Edit in a tab</FlowNode>
+            <FlowArrow label="queued" />
+            <FlowNode>Server write</FlowNode>
+            <FlowArrow label="acknowledged" />
+            <FlowNode tone="success">Saving… clears</FlowNode>
+            <FlowArrow label="revision changes" />
+            <FlowNode tone="muted">Other editors refresh</FlowNode>
+          </Flow>
 
-        {/* CREATING EVENTS */}
-        <Section id="create" title="Create an event" intro="Events → New event. Only the name is required — but type, dates, and location decide how the whole workspace behaves.">
-          <DocImage
-            shot="event-new"
-            caption="The creation form. Everything here remains editable later in the workspace Settings tab."
-            marks={[
-              { n: 1, x: 24, y: 34 },
-              { n: 2, x: 24, y: 43 },
-              { n: 3, x: 24, y: 71 },
-            ]}
-          />
-          <MarkList items={[
-            "<b>Type</b> — the most important choice: it decides the tactic editor and whether the event has a course map.",
-            "<b>Start / end date</b> — always set the end date for multi-day events. The tactic seeds one tab per date, and the lifecycle engine uses it to know when the event ends.",
-            "<b>Previous-year best-of</b> — optional Sportograf gallery link, shown to photographers as a reference.",
-          ]} />
-          <Warning>
-            Event statuses flip at midnight <b>in the event’s own timezone</b>. For the engine to know that
-            timezone, the event needs coordinates somewhere — the venue Google Maps link in the Information
-            tab is the easiest source. Without coordinates the engine cannot tell which midnight is right
-            and stays conservative.
+          <Warning title="Autosave is not notification">
+            Autosave writes event data; it does not email, message or otherwise notify photographers or co-leaders. Publishing makes eligible content visible when the photographer page loads or reloads, but you must still communicate the link and any important update through your normal team channel.
           </Warning>
         </Section>
 
-        <Section id="types" title="Event types" intro="One event type — three very different planning tools. This table is the whole decision.">
+        <Section
+          id="events"
+          title="Events list and duplication"
+          intro="Open events you own or share as a co-leader, and reuse a previous event without copying race-day activity."
+        >
+          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
+            <StepGrid>
+              <Steps>
+                <Step n={1} title="Find the event">
+                  Use the Events list search, status grouping and sort control. The card shows lifecycle status, type, dates, location, team initials and mapped-position count.
+                </Step>
+                <Step n={2} title="Open the card menu">
+                  Use the overflow control on the event card and choose <b>Duplicate event</b>.
+                </Step>
+                <Step n={3} title="Set the new identity and date span">
+                  Enter the new event name, start date and end date. Day-specific content shifts relative to the new start date; times stay as written.
+                </Step>
+                <Step n={4} title="Choose sections and create">
+                  Select exactly what to copy, review the exclusion note, then create. You land in the new independent event after the write succeeds.
+                </Step>
+              </Steps>
+            </StepGrid>
+            <DocImage
+              shot="duplicate-event"
+              caption="Duplication copies selected planning content only. Live operational state is deliberately excluded."
+              marks={[
+                { n: 1, x: 47, y: 31 },
+                { n: 2, x: 49, y: 57 },
+                { n: 3, x: 52, y: 78 },
+                { n: 4, x: 62, y: 86 },
+              ]}
+            />
+          </div>
+          <MarkList items={[
+            "<b>Name/date span</b> — the new event identity; relative day offsets are preserved.",
+            "<b>Copy sections</b> — information, briefing, roster/equipment, tactic, schedule, course/positions and checklist can be selected independently.",
+            "<b>Never copied</b> — share link, publication state, camera checks, GPX logs, operational notes, history, co-leader permissions and completion state.",
+            "<b>Create event</b> — duplicates files referenced by copied content so later edits stay independent.",
+          ]} />
+        </Section>
+
+        <Section
+          id="create"
+          title="Create an event"
+          intro="The event type and civil date span decide which editor, readiness requirements and race-day surfaces apply."
+        >
+          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
+            <DocImage shot="event-new" caption="Create the shell first; briefing templates, roster, course and tactic content are added inside the workspace." />
+            <StepGrid>
+              <Steps>
+                <Step n={1} title="Choose the correct type">
+                  HYROX uses the station/shift editor. Fitness Indoor uses the row/day editor without course or Operations. Outdoor types use row/day tactics plus Course & Positions and Operations.
+                </Step>
+                <Step n={2} title="Enter the real date span">
+                  Start/end dates are event civil dates, not viewer-local dates. They control event-day tabs, lifecycle boundaries, GPX day attribution and retention.
+                </Step>
+                <Step n={3} title="Add location context">
+                  Location, country, venue coordinates or a coordinate-bearing map link later help derive the event timezone. Do not invent coordinates just to satisfy lifecycle automation.
+                </Step>
+                <Step n={4} title="Create, then use readiness">
+                  The new event opens directly in the workspace. Work top-to-bottom through the readiness panel rather than guessing what is missing.
+                </Step>
+              </Steps>
+            </StepGrid>
+          </div>
+          <Tip>
+            A descriptive type is not enough by itself — use the exact supported type such as <b>HYROX</b>, <b>HYROX Youngstars</b>, <b>Fitness Indoor</b> or <b>Bike Race</b> when that behavior is needed.
+          </Tip>
+        </Section>
+
+        <Section
+          id="workspace"
+          title="Workspace tabs by event type"
+          intro="Tabs and tactic structure follow the event type. Outdoor Operations and Course & Positions are not indoor features."
+        >
+          <DocImage shot="workspace-tabbar-current" caption="Current outdoor workspace tab order. HYROX replaces Operations/Course with HYROX-specific Tactic and Analysis workflows; Fitness Indoor hides both outdoor-only surfaces." />
           <Comparison
-            columns={["Outdoor (IRONMAN, Marathon…)", "HYROX", "Fitness Indoor"]}
+            columns={["Outdoor", "HYROX", "Fitness Indoor"]}
             rows={[
-              { label: "Tactic editor", values: ["Spot table with date tabs & categories", "Shift/station tables per day", "Spot table + station template"] },
-              { label: "Course & Positions tab", values: [true, false, false] },
-              { label: "Rotation Analysis tab", values: [false, true, false] },
-              { label: "Send GPX for photographers", values: [true, false, false] },
-              { label: "Local support (LS) crew", values: [false, "LS zones + LS Arch station", "LS column per row"] },
-              { label: "Generators", values: ["IRONMAN skeleton", "Stations pre-built + break matrix", "Station 1–10 + Finish + Hero Wall"] },
+              { label: "Tactic editor", values: ["Rows, days, categories", "Stations, shifts, cover/breaks", "Rows and days"] },
+              { label: "Operations tab", values: [true, false, false] },
+              { label: "Course & Positions", values: [true, false, false] },
+              { label: "HYROX Analysis", values: [false, true, false] },
+              { label: "Send GPX", values: [true, false, false] },
+              { label: "Camera check / Files / Checklist", values: [true, true, true] },
             ]}
           />
-          <Note>
-            HYROX Youngstars uses kid-named stations and hides the switch schedule and break matrix — breaks
-            are edited directly in the tactic. Obstacle races use date tabs even for single-day events.
-            Bike races automatically add course positions into the tactic.
-          </Note>
-          <Warning>
-            Pick the type carefully — switching it later keeps your data but changes which editor interprets
-            it. An outdoor spot table does not translate into a HYROX shift plan.
-          </Warning>
-        </Section>
-
-        <Section id="workspace" title="The workspace" intro="Every event opens into the same tabbed workspace. Some tabs depend on the event type: Course & Positions is outdoor-only, Analysis is HYROX-only.">
-          <DocImage
-            shot="workspace-tabbar"
-            caption="The workspace header — tabs, Copy event link, and the blue Photographer view button that opens the shared page exactly as your team sees it."
-          />
-          <div className="overflow-hidden rounded-lg border border-slate-200">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                  <th className="px-3 py-2">Tab</th>
-                  <th className="px-3 py-2">What it holds</th>
-                </tr>
-              </thead>
-              <tbody>
-                {[
-                  ["Briefing", "The welcome note photographers read first — Markdown with live preview."],
-                  ["Information", "Venue details, hotels, and the room assignment board."],
-                  ["Team", "The photographer roster: acronyms, roles, contacts, equipment. Build this first — the tactic references these acronyms."],
-                  ["Tactic", "The shooting plan: who stands where, when. The heart of race preparation."],
-                  ["Course & Positions", "GPX course map, photographer positions, live field GPS log. Outdoor only."],
-                  ["Files", "Uploads with per-file photographer-visibility toggles."],
-                  ["Checklist", "Grouped to-do lists with progress."],
-                  ["Camera check", "Photographer clock-sync submissions and validation results."],
-                  ["Analysis", "HYROX only — duplicate-station rotation review."],
-                  ["Settings", "Event details, status, co-leaders, share link, danger zone."],
-                ].map(([t, d]) => (
-                  <tr key={t} className="border-b border-slate-100 last:border-0">
-                    <td className="px-3 py-2 font-semibold text-slate-800">{t}</td>
-                    <td className="px-3 py-2 text-slate-600">{d}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <Note>
-            Your last-used tab per event is remembered when you reopen it, and you can deep-link a tab with
-            the <code className="rounded bg-slate-100 px-1">?tab=</code> URL parameter.
-          </Note>
-        </Section>
-
-        <Section id="lifecycle" title="Status & lifecycle" intro="Statuses move automatically using the event’s own dates and timezone — you rarely touch them.">
-          <Flow>
-            <FlowNode>PLANNING</FlowNode>
-            <FlowArrow label="roster + spots staffed + published" />
-            <FlowNode tone="accent">READY</FlowNode>
-            <FlowArrow label="event starts" />
-            <FlowNode tone="warn">LIVE</FlowNode>
-            <FlowArrow label="last day ends" />
-            <FlowNode tone="success">COMPLETED</FlowNode>
-          </Flow>
-          <ul className="space-y-2 text-sm leading-relaxed text-slate-600">
-            <li><b>READY is earned, not set</b> — the engine checks a real roster exists, every tactic spot is staffed, and all operational days are published. If it does not flip, one of those is missing.</li>
-            <li><b>LIVE overrides everything</b> — once the event period begins the event goes live even if preparation is incomplete.</li>
-            <li><b>ARCHIVED is manual and final</b> — archive finished events to keep the dashboard clean; the engine never touches them.</li>
-            <li><b>Manual override</b> — deliberately changing the status in Settings pins it: the engine keeps evaluating but never writes over your decision, until you press <b>Resume automatic</b>.</li>
-          </ul>
-        </Section>
-
-        {/* PREPARING */}
-        <Section id="briefing" title="Briefing" intro="The first thing photographers read on the shared page — one Markdown text with a live preview.">
-          <DocImage
-            shot="briefing"
-            caption="Editor on top, live preview below — exactly what photographers see."
-            marks={[
-              { n: 1, x: 20, y: 14 },
-              { n: 2, x: 60, y: 14 },
-              { n: 3, x: 20, y: 62 },
-            ]}
-          />
-          <MarkList items={[
-            "Write in Markdown: <code># headings</code>, <code>- bullets</code>, <code>**bold**</code>, <code>[links](url)</code>.",
-            "<b>Import from Bookshelf</b> — drop in a saved template instead of rewriting the same briefing every race.",
-            "The preview renders what photographers see. The briefing has no publish toggle — it is visible as written.",
-          ]} />
-          <Warning>
-            The briefing is visible to photographers the moment it is written. Do not paste draft internal
-            notes here — use the tactic’s day note or your checklist for those.
-          </Warning>
-        </Section>
-
-        <Section id="info" title="Venue, hotels & rooms" intro="Everything logistical: the venue, and one or more hotels with the room assignment board.">
-          <DocImage
-            shot="info-venue"
-            caption="The Information tab — venue card, hotel cards, and per-hotel room boards."
-            marks={[
-              { n: 1, x: 13, y: 12 },
-              { n: 2, x: 13, y: 51 },
-              { n: 3, x: 13, y: 77 },
-              { n: 4, x: 75, y: 47 },
-            ]}
-          />
-          <MarkList items={[
-            "<b>Venue</b> — name, address, Google Maps link, meeting point, parking, access instructions. The Maps link also gives the event coordinates used for timezone-aware statuses.",
-            "<b>Hotels</b> — check-in/out, booking reference, breakfast, parking. Add several with + Hotel.",
-            "<b>Room board</b> — drag acronym chips into rooms (tap-to-pick then tap-a-room on touch). Photographers see their room and roommates on the shared page.",
-            "<b>Hotel PDF</b> — a clean printable accommodation sheet for front desks and travel coordinators.",
-          ]} />
-          <Warning>
-            A photographer can only occupy <b>one room across all hotels</b> of the event — assigning someone
-            in hotel B silently removes them from hotel A. Intentional, but it surprises new TLs.
-          </Warning>
-        </Section>
-
-        <Section id="team" title="Team & CSV import" intro="The roster is the foundation — everything in the tactic references these acronyms. Build it before anything else.">
-          <DocImage
-            shot="team"
-            caption="The roster: acronym, name, contacts, role, vehicle — and the equipment icon per row."
-            marks={[
-              { n: 1, x: 8, y: 20 },
-              { n: 2, x: 30, y: 8 },
-              { n: 3, x: 88, y: 20 },
-            ]}
-          />
-          <MarkList items={[
-            "<b>Acronym</b> — short, unique, uppercase (max 6 characters). This is what photographers type for camera check and Send GPX. Leave it blank and the tool auto-derives one from initials — always set real ones for your team.",
-            "<b>Import from CSV</b> — builds the whole roster, including equipment, in one step.",
-            "<b>Equipment icon</b> — tap to see the member’s cameras and lenses. Equipment comes from the CSV; it is not typed by hand.",
-          ]} />
-          <Sub title="CSV import rules">
-            <ul className="space-y-1.5 text-sm leading-relaxed text-slate-600">
-              <li>• Header row with an <b>Acronym</b> column is required — without it the import stops with an error.</li>
-              <li>• Recognized columns: First/Last Name, Email, Phone, Cameras, Lenses, Flashes, Has remote camera. Comma- and tab-separated files both work.</li>
-              <li>• <b>Duplicates merge instead of duplicating:</b> a row matching an existing member by acronym, name, or email merges its equipment into the existing row. Re-importing the office’s final sheet before race week is safe.</li>
-              <li>• The result message reports exactly what happened: “Imported N photographers, updated equipment for M existing members — saved automatically”.</li>
-            </ul>
-          </Sub>
-          <Tip>
-            For HYROX events the equipment matters beyond reference: the Station fit matrix uses lens data
-            to rate every photographer against every station.
-          </Tip>
-        </Section>
-
-        <Section id="checklist" title="Checklist & Bookshelf" intro="Operational to-do lists per event — and your personal template library that ends repetitive typing.">
-          <div className="grid gap-4 xl:grid-cols-2">
-            <DocImage shot="checklist" caption="Checklist — grouped cards with a progress bar." />
-            <DocImage shot="bookshelf" caption="The Bookshelf — reusable templates by category." />
-          </div>
-          <ul className="space-y-2 text-sm leading-relaxed text-slate-600">
-            <li><b>Groups</b> — the classic split is PRE-EVENT / RACE DAY / POST-EVENT, but names are free-form. Tick items off; the progress bar tracks completion.</li>
-            <li><b>Card checklist</b> — one click creates a checklist pre-filled with one item per roster member, for tracking copied memory cards at the end of the day.</li>
-            <li><b>Import from Bookshelf</b> — applies a saved checklist template as real checklist cards.</li>
-            <li><b>The Bookshelf</b> (top navigation) holds your templates by category: Briefing, Tactic, Guide, Checklist, Note, HYROX breaks. Importing always copies — editing the event never modifies the template.</li>
-          </ul>
-          <Tip>
-            After your first well-run event, harvest it: save the briefing text, the checklists, and the
-            HYROX break windows into the Bookshelf. The next event starts half-finished.
-          </Tip>
-        </Section>
-
-        {/* TACTICS */}
-        <Section id="tactic-outdoor" title="Outdoor tactic" intro="The shooting plan for outdoor events: a table of spots — where each photographer stands, when they arrive, which lens they carry.">
-          <DocImage
-            shot="tactic-outdoor"
-            caption="The tactic tab of a two-day IRONMAN 70.3 — date tabs, categories, publish toggle, and the spot table."
-            marks={[
-              { n: 1, x: 59, y: 11 },
-              { n: 2, x: 11, y: 16.7 },
-              { n: 3, x: 20, y: 20.6 },
-              { n: 4, x: 14, y: 24.5 },
-              { n: 5, x: 37, y: 32 },
-              { n: 6, x: 22, y: 32 },
-              { n: 7, x: 20, y: 71 },
-            ]}
-          />
-          <MarkList items={[
-            "<b>Publish toggle</b> — per day-tab. Saturday can be live for photographers while Sunday is still being planned.",
-            "<b>Date tabs</b> — multi-day events auto-create one per date. + Tactic re-adds a removed date or creates a custom named tab (“100K”). Pencil/× rename or remove a tab; removing deletes its rows.",
-            "<b>Copy day from…</b> — clones another tab’s full plan into the active one. The fastest way to build day 2.",
-            "<b>Categories</b> — the main table is “Race”; + Category adds parallel tables like “Kids race” inside the same day.",
-            "<b>Photographer</b> — select from the roster; comma-separate several acronyms for multi-shooter spots. An acronym not on the roster flags amber — never ignore it.",
-            "<b>Spot</b> — free text, or pick a course position: the row links to the exact map pin automatically.",
-            "<b>Day note &amp; call time</b> — per tab. General notes below go to the photographer page as an amber banner.",
-          ]} />
-          <Sub title="Details that matter">
-            <ul className="space-y-1.5 text-sm leading-relaxed text-slate-600">
-              <li>• <b>IRONMAN skeleton</b> (IRONMAN types) pre-fills the classic 11 spots from Swim In to Finish Backdrop — adjust, don’t start from zero.</li>
-              <li>• Reorder rows with the arrows — photographers read top-to-bottom as the race timeline. Row colors are for your scanning comfort and carry over to their view.</li>
-              <li>• “N spots still unassigned” blocks the automatic READY status — unstaffed rows are an incomplete plan.</li>
-              <li>• <b>Tactic PDF</b> generates a print-ready version — the fallback when phones die at the venue.</li>
-            </ul>
-          </Sub>
-        </Section>
-
-        <Section id="tactic-hyrox" title="HYROX tactic" intro="HYROX is a different game: stations inside an arena, one or two shifts per day, covers, local support crew, and planned rotations.">
-          <Flow>
-            <FlowNode tone="accent">Day — published separately</FlowNode>
-            <FlowArrow />
-            <FlowNode>Shift — 1–2 per day</FlowNode>
-            <FlowArrow />
-            <FlowNode>Stations — SkiErg → Wall Ball, Finish, Hero Wall, LS Arch</FlowNode>
-            <FlowArrow />
-            <FlowNode tone="success">Photographers · Cover · LS</FlowNode>
-          </Flow>
-          <DocImage
-            shot="hyrox-shift1"
-            caption="One shift’s station table — the real editor, captured from a live event. Each shift is a complete table like this."
-            marks={[
-              { n: 1, x: 91, y: 4 },
-              { n: 2, x: 32, y: 16 },
-              { n: 3, x: 88, y: 16 },
-              { n: 4, x: 42, y: 81 },
-              { n: 5, x: 62, y: 16 },
-            ]}
-          />
-          <MarkList items={[
-            "<b>Break template…</b> — apply saved break windows from your Bookshelf to the whole shift in one step.",
-            "<b>Photographers</b> — drag acronym chips from the team pool into station cells (or tap-to-assign). A photographer cannot be in two stations within one shift — the editor enforces it. Green = assigned.",
-            "<b>Cover</b> — blue chips: jumpers covering a station during breaks. Cover never triggers rotation alerts.",
-            "<b>LS</b> — amber chips: local support crew, typed free-form. Not team members — they never trigger rotation analysis alerts.",
-            "<b>Break schedule ↓</b> — stations 1–3 open the shared break matrix instead of inline breaks.",
-          ]} />
-          <ul className="space-y-1.5 text-sm leading-relaxed text-slate-600">
-            <li>• <b>Day selector + publish toggle</b> sit above the tables — one plan per event date, published independently. Saved days outside the event range stay visible (amber) so nothing is silently lost.</li>
-            <li>• <b>Copy from…</b> on a shift clones another shift’s full assignment table — the fastest way to build shift 2.</li>
-            <li>• <b>Farmers Carry and LS Arch</b> are external stations — the whole row is an LS drop zone; no cover or breaks apply.</li>
-          </ul>
-          <Sub title="Breaks">
-            <DocImage
-              shot="hyrox-break-edit"
-              caption="The break matrix editor for stations 1–3 — opened with Edit breaks below the station tables, or the Break schedule ↓ links."
-            />
-            <ul className="space-y-1.5 text-sm leading-relaxed text-slate-600">
-              <li>• <b>Stations 4+</b> — inline break time ranges on the row; jumpers from the Cover column fill in.</li>
-              <li>• <b>Stations 1–3 (SkiErg, Sled Push, Sled Pull)</b> — self-covered through the shared <b>break schedule matrix</b>: windows plus who covers whom, with a fast generator (start time + duration → windows).</li>
-              <li>• <b>Break templates</b> — save recurring windows to your Bookshelf and apply them per shift in seconds.</li>
-            </ul>
-            <Note>
-              There is no US/international template switch — the self-managed stations 1–3 matrix plus jumper
-              cover for later stations is how SGTool models both styles. Youngstars hides the matrix and
-              switch schedule entirely.
+          <div className="grid gap-3 md:grid-cols-3">
+            <Note title="Outdoor variations">
+              IRONMAN types can generate a spot skeleton. Obstacle races use date tabs even for single-day events. Bike Race hides KMZ/pre-spot import and new map spots feed the tactic list directly.
             </Note>
-          </Sub>
-          <Sub title="Switch schedule">
-            <DocImage
-              shot="hyrox-switch"
-              caption="The switch schedule below the station tables — rotation groups with a station per slot."
-            />
-            <p className="text-sm leading-relaxed text-slate-600">
-              Rotation groups model mid-race moves — ordered photographer names with a station per slot:
-              “Photo 1 moves to Photo 2’s station”. Separators (“Round 2”) divide rounds. Photographers see
-              the result as a compact table on their page.
-            </p>
-          </Sub>
-          <DocImage
-            shot="hyrox-analysis"
-            caption="The Analysis tab — duplicate-station review across all days and shifts."
-          />
-          <div className="space-y-2">
-            <div className="flex gap-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-[13px] text-red-900">
-              <span className="mt-0.5 h-3 w-3 shrink-0 rounded-full bg-red-500" />
-              <span><b>Red — consecutive days.</b> Same photographer, same station, two or more days in a row. High priority.</span>
-            </div>
-            <div className="flex gap-3 rounded-lg border border-orange-200 bg-orange-50 px-3.5 py-2.5 text-[13px] text-orange-900">
-              <span className="mt-0.5 h-3 w-3 shrink-0 rounded-full bg-orange-400" />
-              <span><b>Orange — non-consecutive repeats.</b> Often acceptable for specialists — review.</span>
-            </div>
-            <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[13px] text-amber-900">
-              <span className="mt-0.5 h-3 w-3 shrink-0 rounded-full bg-amber-400" />
-              <span><b>Yellow — same-day shift repeats.</b> Sometimes intentional for key stations.</span>
-            </div>
+            <Note title="HYROX variations">
+              HYROX Youngstars uses kid-named stations and hides the adult switch schedule/break matrix; breaks are edited directly in the tactic.
+            </Note>
+            <Note title="Deep links">
+              The active tab, tactic day and focus target are represented in workspace URLs so readiness, issues and Operations can open the exact place needing attention.
+            </Note>
           </div>
-          <Advanced title="Station fit — the equipment-aware matrix">
-            The collapsible Station fit card cross-references every roster member’s lenses against every
-            station: green when their glass covers it well, yellow when marginal, red when unsuitable —
-            aperture-aware for Finish and Hero Wall. Use it while assigning instead of guessing.
+        </Section>
+
+        <Section
+          id="readiness"
+          title="Event Readiness and lifecycle"
+          intro="Readiness is the canonical pre-event checklist. Lifecycle status is schedule- and readiness-driven unless a human pins a manual override."
+        >
+          <DocImage
+            shot="readiness"
+            caption="The Information tab opens with applicable blocking requirements, separate advisories, authoritative status and lifecycle mode."
+            marks={[
+              { n: 1, x: 43, y: 31 },
+              { n: 2, x: 71, y: 32 },
+              { n: 3, x: 43, y: 50 },
+              { n: 4, x: 48, y: 88 },
+            ]}
+          />
+          <MarkList items={[
+            "<b>Blocking progress</b> — only applicable blocking requirements count in the fraction: team leader, roster, staffed tactic rows and publication.",
+            "<b>Automatic/manual mode</b> — automatic lifecycle management is paused when a person pins a status; Resume automatic returns control to the engine.",
+            "<b>View/Fix links</b> — jump directly to the responsible tab, day or row instead of searching manually.",
+            "<b>Timezone/schedule warning</b> — uncertain coordinates or invalid dates pause boundary evaluation rather than guessing.",
+          ]} />
+          <div className="grid gap-5 xl:grid-cols-2">
+            <StepGrid>
+              <Sub title="Use it during preparation">
+                <Steps>
+                  <Step n={1}>Open <b>Information</b> and scan blocking rows first.</Step>
+                  <Step n={2}>Use <b>Fix</b> or <b>View</b>; the target tab/day opens focused.</Step>
+                  <Step n={3}>Treat amber advisories as operational risk, not as Ready blockers.</Step>
+                  <Step n={4}>Recheck publication after the roster and tactic are final.</Step>
+                </Steps>
+              </Sub>
+            </StepGrid>
+            <StepGrid>
+              <Sub title="What the lifecycle means">
+                <ul className="space-y-2 text-sm leading-relaxed text-slate-600">
+                  <li><b>Planning</b> — before the event with incomplete blocking readiness.</li>
+                  <li><b>Ready</b> — before the event with all applicable blocking requirements met.</li>
+                  <li><b>Live</b> — the event-local schedule has started, even if preparation remained incomplete.</li>
+                  <li><b>Completed</b> — the event-local schedule has ended; it is not a post-event work or report confirmation.</li>
+                  <li><b>Archived</b> — terminal/protected manual state.</li>
+                </ul>
+              </Sub>
+            </StepGrid>
+          </div>
+          <Warning title="Manual status has consequences">
+            Changing status in Settings pins manual override and pauses automatic management. Use it deliberately, then choose <b>Resume automatic</b> when the exception is over. Automatic transitions use trusted server time and event-local civil midnights; if no reliable coordinates exist near a boundary, SGTool preserves the current status rather than guessing.
+          </Warning>
+        </Section>
+
+        <Section
+          id="briefing"
+          title="Briefing"
+          intro="One markdown briefing is shown on the public photographer page when sharing is enabled."
+        >
+          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.75fr)]">
+            <DocImage shot="briefing-panel" caption="Write in markdown, import a reusable template when useful and verify the rendered preview below the editor." />
+            <StepGrid>
+              <Steps>
+                <Step n={1} title="Write for race day">
+                  Put meeting time/place, contact expectations, safety constraints and non-obvious instructions first.
+                </Step>
+                <Step n={2} title="Use markdown deliberately">
+                  Supported syntax includes headings, bullets, bold text and links. The preview is the rendering photographers receive.
+                </Step>
+                <Step n={3} title="Optionally import from Bookshelf">
+                  Import replaces the current editor text with the selected template body; edit it afterward for this specific event.
+                </Step>
+              </Steps>
+            </StepGrid>
+          </div>
+          <Warning title="The briefing is public content">
+            Do not paste passwords, private incident notes, internal financial information or sensitive personal data here. Tactic history, operational notes and hidden files remain private, but the briefing itself is part of the photographer-facing event data.
+          </Warning>
+        </Section>
+
+        <Section
+          id="info"
+          title="Information: venue, hotels and rooms"
+          intro="Keep geographic, meeting and accommodation facts here — readiness and lifecycle use this information where appropriate."
+        >
+          <DocImage shot="info-venue-panel" caption="Venue, meeting point, hotels and room assignments live together in Information. Coordinates and coordinate-bearing map links also support event-local timezone resolution." />
+          <div className="grid gap-5 md:grid-cols-3">
+            <StepGrid>
+              <Sub title="Venue and meeting point">
+                <p className="text-sm leading-relaxed text-slate-600">Enter the address or place name, then verify the map link opens the intended place. A short Google share link may not contain coordinates; prefer a link or explicit coordinates that identify the location unambiguously.</p>
+              </Sub>
+            </StepGrid>
+            <StepGrid>
+              <Sub title="Hotels">
+                <p className="text-sm leading-relaxed text-slate-600">Add each hotel with address, map link, check-in/out facts and notes. Use the <b>Hotel PDF</b> export for a compact offline accommodation reference.</p>
+              </Sub>
+            </StepGrid>
+            <StepGrid>
+              <Sub title="Rooms">
+                <p className="text-sm leading-relaxed text-slate-600">Create rooms inside the correct hotel and drag or assign photographer chips. Keep names and contact details synchronized with the Team roster.</p>
+              </Sub>
+            </StepGrid>
+          </div>
+          <Tip>
+            Reliable position/course/venue coordinates benefit both lifecycle boundary evaluation and event-local time display. If location is uncertain, SGTool intentionally shows uncertainty rather than silently picking a timezone.
+          </Tip>
+        </Section>
+
+        <Section
+          id="team"
+          title="Team roster and equipment"
+          intro="The roster is the authoritative source for assignment identity, contact details and equipment evidence."
+        >
+          <DocImage shot="team-panel" caption="Use compact roster rows for identity, role, vehicle and contact facts. The camera icon opens equipment details; CSV import can create and update rows automatically." />
+          <div className="grid gap-5 xl:grid-cols-2">
+            <StepGrid>
+              <Sub title="Add or import people">
+                <Steps>
+                  <Step n={1}>Use <b>Add</b> for small corrections or a small team.</Step>
+                  <Step n={2}>For a dispatch sheet, choose the CSV file. SGTool recognizes acronym, names, email, phone, cameras, lenses, flashes and remote-camera columns.</Step>
+                  <Step n={3}>Review the import result. Existing matches are not duplicated; equipment can be merged into the existing member while non-matching rows are added.</Step>
+                </Steps>
+              </Sub>
+            </StepGrid>
+            <StepGrid>
+              <Sub title="Maintain equipment accurately">
+                <p className="text-sm leading-relaxed text-slate-600">Camera bodies, lenses, flashes and remote-camera information feed Station Fit, lens advisories in Tactic Intelligence and equipment-fit preferences in rotation generation. Enter verified facts only; unknown equipment is not treated as a failure by itself.</p>
+              </Sub>
+            </StepGrid>
+          </div>
+          <Note title="Acronyms are operational identifiers">
+            Use the exact acronym photographers will type on the public page. Unknown or mistyped acronyms in tactic assignments appear as conflicts, amber off-roster chips or unmatched GPX evidence rather than being silently accepted as roster members.
+          </Note>
+        </Section>
+
+        <Section
+          id="checklist"
+          title="Checklist and Bookshelf"
+          intro="The event checklist tracks custom preparation tasks; Bookshelf stores reusable text templates outside any single event."
+        >
+          <div className="grid gap-5 xl:grid-cols-2">
+            <DocImage shot="checklist-panel" caption="Group event-specific tasks, edit inline and use completion state as an operational memory aid." />
+            <DocImage shot="bookshelf" caption="Bookshelf templates can hold briefing, checklist and break-schedule text for reuse across events." />
+          </div>
+          <StepGrid>
+            <Steps>
+              <Step n={1} title="Create groups that match your workflow">
+                Examples: accreditation, transport, memory cards, radios, venue access. Checklist completion is custom task state — it is separate from canonical Event Readiness.
+              </Step>
+              <Step n={2} title="Edit items inline">
+                Add, rename, reorder or complete items directly. Progress is a fraction of actual items, not a readiness or performance score.
+              </Step>
+              <Step n={3} title="Reuse Bookshelf content intentionally">
+                Import briefing/checklist templates where supported. HYROX shift headers can also load break templates from Bookshelf.
+              </Step>
+            </Steps>
+          </StepGrid>
+        </Section>
+
+        <Section
+          id="files"
+          title="Files, visibility and PDF exports"
+          intro="Files are event attachments with explicit photographer visibility. PDF exports are the supported offline reference."
+        >
+          <DocImage
+            shot="files-panel"
+            caption="Choose a category and description before upload. Eye state is server-enforced: hidden files are not sent to the public photographer page."
+            marks={[
+              { n: 1, x: 22, y: 23 },
+              { n: 2, x: 66, y: 22 },
+              { n: 3, x: 76.8, y: 60 },
+              { n: 4, x: 76.8, y: 79 },
+            ]}
+          />
+          <MarkList items={[
+            "<b>Category</b> — course/map, briefing, venue, hotel, scouting or other.",
+            "<b>Upload types</b> — PDF, JPG, PNG, WEBP, GIF, GPX or XML; extension and content type are validated together.",
+            "<b>Visible eye</b> — the file can appear on the photographer page when sharing is enabled.",
+            "<b>Hidden eye</b> — TL-only file; hidden content is filtered server-side rather than merely visually hidden.",
+          ]} />
+          <div className="grid gap-5 md:grid-cols-3">
+            <Note title="Tactic PDF">
+              Outdoor tactics use the PDF button in the tactic toolbar. HYROX uses the <b>PDF — pick day…</b> control because each day exports separately.
+            </Note>
+            <Note title="Hotel PDF">
+              Use the hotel export in Information for accommodation/room details. Together with tactic PDFs, this is the accepted offline reference — there is no bundled offline event pack.
+            </Note>
+            <Note title="Preview and download">
+              Image/PDF previews are available where supported. Downloading a file does not change its public visibility.
+            </Note>
+          </div>
+        </Section>
+
+        <Section
+          id="tactic-outdoor"
+          title="Outdoor and Fitness Indoor tactic"
+          intro="Row-based tactics organize spots by event day or custom tab, then by optional race category."
+        >
+          <DocImage shot="tactic-outdoor-panel" caption="The outdoor tactic combines publication, templates, issues, scoped history, PDF export and row editing in one toolbar." />
+          <div className="grid gap-5 xl:grid-cols-[minmax(320px,0.72fr)_minmax(0,1fr)]">
+            <StepGrid>
+              <Steps>
+                <Step n={1} title="Create the day structure">
+                  Use event-day tabs for dates and custom tabs for parallel race formats such as 100K. Rename or remove tabs deliberately; custom tabs can carry their own date range.
+                </Step>
+                <Step n={2} title="Use categories for parallel races">
+                  Within one day, add categories such as Kids race or a second distance. The main table can also be renamed.
+                </Step>
+                <Step n={3} title="Build rows">
+                  Generate the IRONMAN skeleton or Fitness Indoor station template where offered, or add spots manually. Set photographer, lens, arrival/finish window and notes; reorder rows into the real race sequence.
+                </Step>
+                <Step n={4} title="Set day context">
+                  Add call time and a markdown day note. Use <b>Copy day from…</b> only when another day is genuinely similar, then adjust names/times.
+                </Step>
+                <Step n={5} title="Publish each operational day">
+                  The toggle applies to the active tactic scope. Hidden scopes are not sent to photographers; published scopes can change immediately after edits save.
+                </Step>
+              </Steps>
+            </StepGrid>
+            <DocImage shot="tactic-outdoor-table" caption="Rows are compact editing surfaces. Arrival/finish times drive overlap checks and Operations timing; row order drives the photographer-specific GPX assignment sequence." />
+          </div>
+          <Advanced title="Row details that affect later workflows">
+            <ul className="list-disc space-y-1.5 pl-5">
+              <li>Multiple acronyms in one primary photographer field are treated as shared primary assignment, not automatically as cover.</li>
+              <li>Fitness Indoor adds an LS column and uses a station template; it still does not gain outdoor Operations, course import or Send GPX.</li>
+              <li>Changing row order or publication after submissions does not rewrite historical GPX labels. Future matching uses the current published assignment order.</li>
+              <li>Empty arrival/finish values are unknown, not zero-length or proof of availability.</li>
+            </ul>
           </Advanced>
         </Section>
 
-        <Section id="tactic-fitness" title="Fitness Indoor" intro="The middle ground: the outdoor-style date-tab tactic with indoor adaptations.">
-          <ul className="space-y-2 text-sm leading-relaxed text-slate-600">
-            <li><b>Station template</b> — one click generates Station 1–10, Finish, and Hero Wall rows.</li>
-            <li><b>LS column</b> — every row gets a local-support crew picker; indoor fitness events lean heavily on local crew.</li>
-            <li>No course map, no spot-position dropdown, no arrival/finish columns — and date tabs are fixed to the event’s dates (no renaming or custom tabs).</li>
-          </ul>
-          <Note>
-            If your event needs shifts, covers, and rotations, it is a HYROX-type operation — Fitness Indoor
-            deliberately stays with the simpler model.
+        <Section
+          id="tactic-hyrox"
+          title="HYROX tactic"
+          intro="HYROX tactics are organized by event day, shift and station. Manual editing remains available alongside rotation generation."
+        >
+          <DocImage shot="hyrox-shift1" caption="Each shift is a station matrix: primary photographers, break windows and cover. Finish supports a split photographer/LS cell; external stations use external-crew behavior." />
+          <div className="grid gap-5 xl:grid-cols-2">
+            <StepGrid>
+              <Sub title="Day and shift structure">
+                <Steps>
+                  <Step n={1}>Choose the event day in the <b>Day</b> selector. DAY numbering follows dates inside the event span.</Step>
+                  <Step n={2}>Set call time and a day note; publish each operational day independently.</Step>
+                  <Step n={3}>Use <b>Shift 2</b> for two-shift operation, copy one shift from another when useful, or remove Shift 2 when not needed.</Step>
+                  <Step n={4}>Copy a day only as a starting point. Rotation generation can also create missing second-shift rows after explicit Apply.</Step>
+                </Steps>
+              </Sub>
+            </StepGrid>
+            <StepGrid>
+              <Sub title="Station assignments">
+                <ul className="space-y-2 text-sm leading-relaxed text-slate-600">
+                  <li><b>Photographers</b> — green roster chips; amber means off-roster or external.</li>
+                  <li><b>Breaks</b> — time ranges for stations that use in-cell break planning.</li>
+                  <li><b>Cover</b> — blue cover chips for jumpers/backup coverage.</li>
+                  <li><b>LS</b> — automated-camera crew in the Finish split cell or external LS stations.</li>
+                  <li><b>Notes</b> — station-specific instructions rendered with the day.</li>
+                </ul>
+              </Sub>
+            </StepGrid>
+          </div>
+          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(330px,0.72fr)]">
+            <StepGrid>
+              <Sub title="Daily jumper pool">
+                <Steps>
+                  <Step n={1}>Open the day and use <b>Add jumpers</b> in the blue Jumper Pool below the Team pool. Search and toggle multiple roster members; the count updates immediately and autosaves.</Step>
+                  <Step n={2}>Remove a jumper with the <b>×</b> on their chip. The empty pool stays visible so the day clearly has no designated jumpers.</Step>
+                  <Step n={3}>Use <b>Copy</b> to apply the same selection to other event days — each day still keeps its own independent pool, shared by Shift 1 and Shift 2.</Step>
+                  <Step n={4}>Assign jumpers to <b>Cover</b> exactly like any other photographer (drag or tap). Jumpers keep LS duties and are never auto-assigned anywhere.</Step>
+                </Steps>
+              </Sub>
+            </StepGrid>
+            <div className="space-y-4">
+              <DocImage shot="hyrox-jumper-pool" caption="The Jumper Pool lives below the Team pool: count, BOTH SHIFTS scope, blue cover-style chips with removal, compact Add jumpers and Copy controls." />
+              <DocImage shot="hyrox-jumper-picker" caption="The searchable multi-select adds jumpers. Primary conflicts list the affected station and shift with an explicit Remove control." />
+            </div>
+          </div>
+          <Note title="Jumpers and existing primary assignments">
+            Adding a jumper never silently removes their existing primary station assignments. If one exists, the pool shows the affected station and shift as a <b>primary conflict</b> — resolve it explicitly or keep it. The Rotation Generator excludes the day&apos;s jumpers only from generated primary stations, prepopulates from the same day-scoped pool, and writes modified selections back on Apply.
+          </Note>
+          <div className="grid gap-5 xl:grid-cols-2">
+            <DocImage shot="hyrox-breaks" caption="The break matrix handles the self-managed first stations; later station breaks remain in the tactic cells." />
+            <DocImage shot="hyrox-switch" caption="The switch schedule communicates planned group movement. It is reference structure, not automatic validation of physical movement." />
+          </div>
+          <Note title="Youngstars and analysis">
+            HYROX Youngstars uses kid-station names and hides adult-only structures. HYROX events also keep the existing Analysis tab for workload and coverage review; it complements, but does not replace, the editable tactic.
           </Note>
         </Section>
 
-        {/* COURSE & FILES */}
-        <Section id="course" title="Course & Positions" intro="Outdoor events only: the official course, your photographer positions, and the live field GPS log — on one map.">
+        <Section
+          id="rotation"
+          title="HYROX Rotation Generator"
+          intro="Generation is a deterministic proposal. Nothing is written until you review and explicitly apply it."
+        >
           <DocImage
-            shot="course"
-            caption="Course & Positions — legs on the map, the position list with km values, and the photographer GPX log."
+            shot="rotation-configure-modal"
+            caption="Configure selects exact day/shift scopes, primary-station coverage, photographer eligibility, availability, locks, jumpers and preference options."
             marks={[
-              { n: 1, x: 80, y: 6.5 },
-              { n: 2, x: 10, y: 71 },
-              { n: 3, x: 10, y: 81 },
+              { n: 1, x: 13, y: 32 },
+              { n: 2, x: 65, y: 33 },
+              { n: 3, x: 14, y: 89 },
+              { n: 4, x: 84, y: 96 },
             ]}
           />
           <MarkList items={[
-            "<b>Upload GPX / Import KMZ</b> — legs render with distance and elevation profiles. Multiple files merge; KMZ placemarks become pre-spots.",
-            "<b>Positions</b> — Place on map, or paste a Google Maps link. The tool reports exactly which leg and kilometer each position sits on, and warns when it is measurably off-course.",
-            "<b>Photographer GPX log</b> — race-day check-ins appear live under their spot: coordinates, accuracy, on-course status, time.",
+            "<b>Days & shifts</b> — include existing or missing shift scopes; missing rows are created only on Apply, never during preview.",
+            "<b>Primary station coverage</b> — exact hard constraints globally or per day/shift cell.",
+            "<b>Daily jumper pool</b> — prepopulated from the editor&apos;s saved day pools and synchronized back on Apply; confirmed jumpers cannot receive generated primary-station assignments on their designated day.",
+            "<b>Generate preview / Apply rotation</b> — preview first; apply remains a separate explicit write.",
           ]} />
-          <ul className="space-y-1.5 text-sm leading-relaxed text-slate-600">
-            <li>• <b>Copy KM info / Copy coordinates</b> — one-click text for the office system and photographer messages.</li>
-            <li>• Loop courses offer multiple distances per position — pick the right ones.</li>
-            <li>• <b>Pre-spots</b> are extra landmarks (parking, entrances) that are not shooting positions; “Add to positions” promotes one when plans change.</li>
-            <li>• Positions carry Draft/Confirmed status, and scouting photos attach internally — photographers never see them.</li>
-            <li>• In the tactic’s spot dropdown, positions link the row to the exact pin — photographers get a maps link to precisely where they stand.</li>
-          </ul>
-          <Warning>
-            Deleting a position also strips it from tactic rows referencing it — check the tactic afterwards.
+          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(330px,0.72fr)]">
+            <DocImage
+              shot="rotation-review-modal"
+              caption="Review shows the deterministic generated plan, changed cells in blue, conflicts, workload and publication impact before anything is written."
+              marks={[
+                { n: 1, x: 49, y: 14 },
+                { n: 2, x: 89, y: 32 },
+                { n: 3, x: 92, y: 52 },
+                { n: 4, x: 93, y: 96 },
+              ]}
+            />
+            <StepGrid>
+              <Steps>
+                <Step n={1} title="Configure hard facts first">
+                  Eligibility, unavailability, station restrictions, exact coverage and locked generated cells are constraints. Preferences such as workload balancing or equipment fit influence the proposal but do not override hard coverage.
+                </Step>
+                <Step n={2} title="Inspect the preview">
+                  Blue cells are proposed changes. Check required/eligible counts, conflicts and workload. Impossible exact constraints produce explanations rather than a silently partial plan.
+                </Step>
+                <Step n={3} title="Pin exact generated cells if needed">
+                  Locks preserve chosen generated assignments when you regenerate the rest.
+                </Step>
+                <Step n={4} title="Apply only when satisfied">
+                  Apply validates the current server scope and preserves LS arrays, cover, breaks, switch groups, notes and publication flags. It does not publish anything automatically.
+                </Step>
+              </Steps>
+            </StepGrid>
+          </div>
+          <Warning title="Published days need extra care">
+            Applying to an already-published date can change photographer-visible content immediately after the write succeeds, even though publication flags remain unchanged. The review warning is explicit. You remain in control: edit manually before or after applying, or discard the proposal by closing without Apply.
           </Warning>
         </Section>
 
-        <Section id="files" title="Files & visibility" intro="Every document the event needs — with a per-file audience switch.">
+        <Section
+          id="issues"
+          title="Tactic Intelligence and issue navigation"
+          intro="Deterministic checks point you to suspicious assignments; they never change the tactic or block publication by themselves."
+        >
+          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.72fr)]">
+            <DocImage
+              shot="tactic-issues"
+              caption="Open Issues from the tactic toolbar, scan by severity, then use Go to jump to the affected row or HYROX cell."
+              marks={[
+                { n: 1, x: 69, y: 16 },
+                { n: 2, x: 69, y: 23 },
+                { n: 3, x: 69, y: 35 },
+                { n: 4, x: 95, y: 18 },
+              ]}
+            />
+            <StepGrid>
+              <Steps>
+                <Step n={1} title="Start with conflicts">
+                  Conflicts are inconsistent facts — for example an assigned acronym that is not in the roster or duplicated people in one shift where not allowed.
+                </Step>
+                <Step n={2} title="Then handle warnings">
+                  Warnings include unassigned rows, overlapping primary windows, zero-length/invalid timing or unmanned required HYROX stations.
+                </Step>
+                <Step n={3} title="Review advisories last">
+                  Advisories are non-blocking review hints such as verified lens/station mismatches. Missing equipment or timing evidence is explained rather than treated as proof.
+                </Step>
+                <Step n={4} title="Use Go to">
+                  The editor switches to the relevant day/category/shift and highlights the row or cell. Fix the underlying fact; the issue list recomputes from current data.
+                </Step>
+              </Steps>
+            </StepGrid>
+          </div>
+          <Note title="Advisory, not autopilot">
+            Tactic Intelligence does not infer travel time from straight-line distance, prove attendance, or decide that intentional cover/LS/jumper/shared assignments are conflicts. You remain responsible for operational judgment.
+          </Note>
+        </Section>
+
+        <Section
+          id="history"
+          title="Tactic History, Safe Restore and conflicts"
+          intro="Scoped private history lets you inspect and recover tactic content without overwriting unrelated event data."
+        >
+          <div className="grid gap-5 xl:grid-cols-2">
+            <DocImage
+              shot="history-comparison"
+              caption="History opens for the selected tactic scope. The checkpoint comparison is explicit that a checkpoint is the before-state of a write, not the result of that write."
+              marks={[
+                { n: 1, x: 75, y: 39 },
+                { n: 2, x: 75, y: 57 },
+                { n: 3, x: 75, y: 82 },
+                { n: 4, x: 84, y: 92 },
+              ]}
+            />
+            <DocImage
+              shot="conflict-recovery"
+              caption="A save conflict preserves the newer server version and your unsaved local editor state; choose a recovery action deliberately."
+              marks={[
+                { n: 1, x: 81, y: 70 },
+                { n: 2, x: 70, y: 95 },
+                { n: 3, x: 82, y: 95 },
+                { n: 4, x: 94, y: 95 },
+              ]}
+            />
+          </div>
+          <MarkList items={[
+            "<b>Checkpoint list</b> — private scoped revision checkpoints with author/time/reason and older checkpoints loaded on demand.",
+            "<b>Checkpoint comparison</b> — field-level before/current differences; unrelated scopes remain untouched.",
+            "<b>Restore preview</b> — states exactly which date/scope will change and warns when the scope is published.",
+            "<b>Conflict actions</b> — Keep editing, Copy local draft, Review history or Discard draft after confirmation.",
+          ]} />
+          <div className="grid gap-5 xl:grid-cols-2">
+            <StepGrid>
+              <Sub title="Restore safely">
+                <Steps>
+                  <Step n={1}>Open <b>History</b> from the exact outdoor day or HYROX day you want to inspect.</Step>
+                  <Step n={2}>Select a checkpoint and read the before-state notice before comparing values.</Step>
+                  <Step n={3}>Review the scope, differences and publication warning in Restore preview.</Step>
+                  <Step n={4}>Confirm only when the checkpoint is correct. The write is version-checked and creates its own history checkpoint.</Step>
+                </Steps>
+              </Sub>
+            </StepGrid>
+            <StepGrid>
+              <Sub title="Resolve a conflict">
+                <Steps>
+                  <Step n={1}>Do not refresh immediately. Your unsaved local editor state is still present.</Step>
+                  <Step n={2}>Use <b>Copy local draft</b> if the edits matter; keep the copied representation somewhere safe.</Step>
+                  <Step n={3}>Use <b>Review history</b> or reload/server state to understand what changed.</Step>
+                  <Step n={4}>Reapply manually, or use <b>Discard draft…</b>. Discard requires confirmation, reloads server state and never overwrites the server version.</Step>
+                </Steps>
+              </Sub>
+            </StepGrid>
+          </div>
+          <Warning title="Restore can become visible immediately">
+            Restore preserves the publication flag; it does not unpublish the day. If that tactic scope is already published, restored content may affect the photographer page as soon as the restore write succeeds and the page reloads.
+          </Warning>
+          <Note title="Retention boundary">
+            Tactic history is retained through the event and for 10 complete event-local calendar days after the final event day, subject to the documented retention policy and count/write-recovery protections. Invalid or timezone-uncertain schedules are not purged unsafely. A post-expiration edit can create a bounded late-edit recovery generation under the same rule. Do not treat history as a permanent archive.
+          </Note>
+        </Section>
+
+        <Section
+          id="course"
+          title="Course & Positions"
+          intro="Outdoor course geometry, planned positions and one-shot location evidence share one operational map and list."
+        >
           <DocImage
-            shot="files"
-            caption="The Files tab — upload with a category, then decide per file who sees it."
+            shot="course-map"
+            caption="Use Layers, Export, Add GPX and Import KMZ from the course header. The legend distinguishes course legs, planned positions, latest hand-camera fixes and LS fixes."
             marks={[
-              { n: 1, x: 20, y: 15 },
-              { n: 2, x: 80, y: 45 },
+              { n: 1, x: 62, y: 10 },
+              { n: 2, x: 68, y: 10 },
+              { n: 3, x: 77, y: 10 },
+              { n: 4, x: 85, y: 10 },
             ]}
           />
           <MarkList items={[
-            "<b>Upload</b> — PDFs, images, and GPX with a category (course/map, briefing, venue, hotel, scouting) and optional description.",
-            "<b>Eye toggle</b> — green eye means photographers see it; dimmed with a struck-through eye means internal only (the whole row fades). Photographers preview PDFs and images directly on their phones.",
+            "<b>Layers</b> — independently show course/positions plus hand-camera and LS fix layers; pre-spot layers appear only where applicable.",
+            "<b>Export</b> — authorized GPX/KML export; private one-shot reports are excluded unless explicitly enabled.",
+            "<b>Add GPX</b> — imports one or more files and merges legs into the event course model.",
+            "<b>Import KMZ</b> — imports pin spots/paths; a re-import replaces prior KMZ-sourced legs while preserving non-KMZ/GPX legs.",
           ]} />
-          <Warning>
-            Hidden files are never sent to the photographer page — server-enforced, not cosmetic. But the
-            reverse matters too: anything visible is public to anyone with the link. Treat visibility as a
-            publication decision.
+          <div className="grid gap-5 xl:grid-cols-2">
+            <StepGrid>
+              <Sub title="Build the position list">
+                <Steps>
+                  <Step n={1}>Add positions manually or place them on the map. Link each position to meaningful course kilometer values where applicable.</Step>
+                  <Step n={2}>Use <b>Copy KM info</b> to transfer position/distance text into tactic notes or external instructions.</Step>
+                  <Step n={3}>Use the event-day selector and submission-state filter to focus the current operational day.</Step>
+                  <Step n={4}>Select a row or marker; list and map selection stay synchronized. Use <b>Map detail</b> from Operations to land here with the right context.</Step>
+                </Steps>
+              </Sub>
+            </StepGrid>
+            <DocImage shot="position-controls" caption="The position list combines day scope, submission filter, add/place actions and TXT/CSV/Copy-all position-list output." />
+          </div>
+          <DocImage shot="position-review" caption="A selected position separates the selected-day assignment from sender evidence, latest hand-camera/LS reports and the full one-shot audit log." />
+          <div className="grid gap-5 xl:grid-cols-[minmax(330px,0.7fr)_minmax(0,1fr)]">
+            <StepGrid>
+              <Sub title="Export the right artifact">
+                <ul className="space-y-2 text-sm leading-relaxed text-slate-600">
+                  <li><b>TXT / CSV / Copy all</b> — planned output for the event position list, independent of the submission-state filter, for TL coordination.</li>
+                  <li><b>GPX/KML export</b> — authorized map export of course geometry, planned positions, selected day and optionally one selected position.</li>
+                  <li><b>One-shot submissions</b> — private and off by default; include only when you intentionally need the latest day-aware location evidence in the export.</li>
+                  <li><b>Not tracking export</b> — exported one-shot reports remain discrete fixes, never continuous tracks.</li>
+                </ul>
+              </Sub>
+            </StepGrid>
+            <DocImage shot="course-export" caption="The authorized export dialog makes private-location inclusion an explicit opt-in." />
+          </div>
+          <Note title="Bike Race exception">
+            Bike Race suppresses KMZ/pre-spot import UI. New spots placed for Bike Race or Obstacle Race feed the tactic list directly; use the normal outdoor workflows for other types.
+          </Note>
+        </Section>
+
+        <Section
+          id="send-gpx"
+          title="Send GPX one-shot reports"
+          intro="Photographers send single location fixes from the public outdoor event page. SGTool does not continuously track them."
+        >
+          <div className="grid gap-5 xl:grid-cols-2">
+            <DocImage shot="sendgpx-automatic-modal" caption="After acronym identification, the normal workflow asks only whether the fix is for a hand camera or a supported automated-camera LS slot." />
+            <DocImage shot="sendgpx-confirm-modal" caption="If GPS accuracy/distance cannot distinguish eligible assigned positions, the photographer must explicitly confirm a candidate or retry GPS. Nothing is written before that choice." />
+          </div>
+          <StepGrid>
+            <Steps>
+              <Step n={1} title="Photographer enters the team acronym">
+                The identity gate exposes only day-scoped assignment context needed for the workflow — not the full planned-position list or coordinates.
+              </Step>
+              <Step n={2} title="They choose hand camera or LS 1/LS 2">
+                The browser collects the best available reading over a few seconds for this single submission, then stops. The server resolves the relevant event-zone day and matches only positions assigned to that photographer and eligible for the selected camera type.
+              </Step>
+              <Step n={3} title="Automatic match or honest failure">
+                Planned coordinates, GPS accuracy, straight-line distance and conservative ambiguity margins decide. Missing coordinates, no eligible assignment, insufficient accuracy or excessive distance fail without a write. Manual choice is only an exceptional post-failure fallback requiring explicit confirmation.
+              </Step>
+              <Step n={4} title="TL reviews evidence in Course or Operations">
+                Reports appear as discrete one-shot submissions with coordinates, accuracy when present, event-local sent time, straight-line offset and assignment context.
+              </Step>
+            </Steps>
+          </StepGrid>
+          <DocImage shot="gpx-audit-log" caption="The audit table retains every one-shot submission. Straight-line offsets are not road distance, travel time or proof of movement." />
+          <div className="grid gap-5 md:grid-cols-2">
+            <Warning title="Names follow the individual daily sequence">
+              Labels use the photographer acronym plus that photographer’s own ordered assignment sequence in the published tactic day — not a global course position number. The sequence counts each tactic row involving that photographer in row order; a hand-camera report has no suffix, while an automated-camera report appends the LS slot. Example: <b>TUT2</b> is a hand-camera report for TUT’s second assigned row that day; <b>TUT2LS1</b> is sequence 2 reported for LS1. Repeat submissions to the same logical target add a retransmission number such as <b>(#2)</b>; historical labels are not renamed.
+            </Warning>
+            <Note title="Assignment date and sent time are separate">
+              The stored <b>day</b> is the event-local assignment/publication day used for matching. <b>Sent</b> is the server receipt instant shown in event-local time. Do not infer one from the other, especially around midnight, early test submissions or uncertain event timezone.
+            </Note>
+          </div>
+        </Section>
+
+        <Section
+          id="operations"
+          title="Outdoor Operations"
+          intro="Operations is the outdoor race-day workspace. HYROX and Fitness Indoor do not have this tab; use their Tactic, Analysis and Camera check workflows."
+        >
+          <DocImage
+            shot="operations"
+            caption="Operations combines selected-day schedule, position evidence, action-required items and private operational notes without implying continuous tracking or attendance."
+            marks={[
+              { n: 1, x: 22, y: 19 },
+              { n: 2, x: 72, y: 19 },
+              { n: 3, x: 22, y: 56 },
+              { n: 4, x: 72, y: 56 },
+            ]}
+          />
+          <MarkList items={[
+            "<b>Schedule/timeline</b> — planned items for the selected event day; invalid timing is shown as unknown rather than forced into order.",
+            "<b>Action required</b> — severity-sorted operational exceptions with Open links to the owning workflow.",
+            "<b>Position overview</b> — planned assignment, latest one-shot evidence and explicit TL confirmation remain separate facts.",
+            "<b>Operational notes</b> — private, timestamped actor-attributed notes and resolutions; never sent to the photographer page.",
+          ]} />
+          <div className="grid gap-5 xl:grid-cols-2">
+            <StepGrid>
+              <Sub title="Use it during the day">
+                <Steps>
+                  <Step n={1}>Choose the correct event day and compare planned timing with trusted event-local time.</Step>
+                  <Step n={2}>Work the action list from critical to advisory; open the source tab to fix roster, tactic, camera or GPX problems.</Step>
+                  <Step n={3}>Use <b>Confirm</b> only when a TL has actually verified deployment or completion. Confirmation is a manual fact, not proof inferred from GPS.</Step>
+                  <Step n={4}>Record concise operational notes so other leaders can understand decisions later.</Step>
+                </Steps>
+              </Sub>
+            </StepGrid>
+            <div className="space-y-3">
+              <Warning title="Evidence has strict meaning">
+                A one-shot GPX report is a single submitted fix with its own accuracy/age. It is not live location, continuous presence, road distance, travel time or proof of physical attendance. Missing/stale/unknown evidence remains explicit.
+              </Warning>
+              <Note title="Outdoor only">
+                Operations APIs and navigation are unavailable for HYROX and Fitness Indoor. Completed status does not turn Operations into an official post-event report; SGTool deliberately does not provide that reporting system.
+              </Note>
+            </div>
+          </div>
+        </Section>
+
+        <Section
+          id="camera-check"
+          title="Camera Check"
+          intro="Photographers validate camera clock/settings from the public page; TLs review exceptions and control final acceptance."
+        >
+          <div className="grid gap-5 xl:grid-cols-2">
+            <DocImage shot="camera-check-photographer" caption="The public flow uses challenge photos and clear retry instructions. Clean checks can auto-accept instantly; clear failures return to the photographer for correction." />
+            <DocImage shot="camera-check-tab-panel" caption="The workspace list shows each roster member, live submissions, acceptance state, photo detail and review controls." />
+          </div>
+          <StepGrid>
+            <Steps>
+              <Step n={1} title="Ask photographers to submit early">
+                They open the shared event link, choose Camera check, identify themselves and photograph the current challenge exactly as instructed.
+              </Step>
+              <Step n={2} title="Let automatic validation do the first pass">
+                Validation checks evidence such as clock synchronization and camera details. Clean submissions can be accepted automatically; unambiguous failures are returned immediately with fix instructions.
+              </Step>
+              <Step n={3} title="Review exceptions in Camera check">
+                Expand a submission, inspect photos and warnings, then <b>Accept</b> or <b>Deny</b>. Use <b>Accept anyway</b> only when validation was a false positive; use <b>Revoke</b> to move an accepted submission back to pending review.
+              </Step>
+              <Step n={4} title="Give a useful denial reason">
+                Denial requires a reason and returns the photographer to resubmission. The photographer normally sees outcomes on screen during validation; SGTool sends the additional denial email only when denying a submission that had previously been accepted.
+              </Step>
+            </Steps>
+          </StepGrid>
+          <Warning title="Email wording nuance">
+            The review dialog uses <b>Deny and email</b>, but the implemented server behavior emails only the high-risk case: denial after prior acceptance. For a first-time pending denial, do not rely on email alone — communicate through your normal team channel if the photographer is no longer watching the page.
           </Warning>
         </Section>
 
-        {/* SHARING & RACE DAY */}
-        <Section id="sharing" title="Sharing & publishing" intro="One link for the whole team — and per-tab publish control over what it shows.">
-          <p className="text-sm leading-relaxed text-slate-600">
-            Flip the switches: the photographer page on the right updates exactly the way the real shared
-            page does. Only published tactic tabs and visible files ever appear — hidden content is not
-            visually hidden, it is never sent.
-          </p>
+        <Section
+          id="sharing"
+          title="Sharing and publishing"
+          intro="The share link opens the read-only photographer page. Publication flags and file visibility decide which tactic/file content exists there."
+        >
+          <StepGrid>
+            <Steps>
+              <Step n={1} title="Enable sharing as the event owner">
+                Use <b>Share event</b> in the workspace or the Photographer share link card in Settings. Copy the link or open <b>Photographer view</b> to inspect exactly what is public.
+              </Step>
+              <Step n={2} title="Publish only ready tactic days">
+                Each outdoor day/custom scope and HYROX operational day has its own publication state. Hidden content is not sent to the public page at all.
+              </Step>
+              <Step n={3} title="Control files independently">
+                The file eye is separate from tactic publication. Hidden files remain TL-only even when the event link itself is shared.
+              </Step>
+              <Step n={4} title="Rotate or revoke when access changes">
+                Rotate creates a new link and invalidates the old public URL. Revoke disables public access until sharing is enabled again. These owner actions do not delete event content.
+              </Step>
+            </Steps>
+          </StepGrid>
           <PublishDemo />
-          <DocImage
-            shot="photographer-view-top"
-            caption="The photographer page — what your team actually opens on their phones."
-          />
-          <Sub title="Managing the link (Settings tab)">
-            <ul className="space-y-1.5 text-sm leading-relaxed text-slate-600">
-              <li>• <b>Copy event link</b> — in the workspace tab bar or Settings. Send it when the briefing and tactic are worth reading.</li>
-              <li>• <b>Rotate link</b> — a fresh URL; the old one dies immediately. Use it if the link spreads beyond the team.</li>
-              <li>• <b>Revoke link</b> — sharing off entirely; the URL returns not-found. Re-enable anytime.</li>
-              <li>• Link management is owner-only — co-leaders can edit everything else but cannot rotate or revoke.</li>
-            </ul>
-          </Sub>
-          <Warning>
-            No login means the link itself is the credential. Share it in the team channel, not on public
-            social media. When in doubt: rotate.
+          <Warning title="Published content is live public content">
+            Saving an edit or restoring history does not send a notification, but if the affected day/file is already published/visible the photographer page can change as soon as it reloads. Review public impact before restoring, applying rotations or editing published assignments.
           </Warning>
         </Section>
 
-        <Section id="camera-check" title="Camera check" intro="Sportograf matches photos to athletes by timestamp — a camera three minutes off sorts thousands of photos into the wrong places. Camera check forces every camera to prove its clock before race day.">
-          <DocImage
-            shot="camera-check-photographer"
-            caption="The photographer’s clock screen — a live clock in the event’s timezone plus the rotating check-in code."
-            marks={[
-              { n: 1, x: 24, y: 36 },
-              { n: 2, x: 50, y: 62 },
-            ]}
-          />
-          <MarkList items={[
-            "<b>Live clock in the event’s timezone</b> — seconds, date, location. If this screen is missing, the event has no coordinates: set the venue Google Maps link.",
-            "<b>Check-in code</b> — five characters rotating every 10 minutes. Photos must be fresh; screenshotting an old clock does not work.",
-          ]} />
-          <Sub title="What the photographer does">
-            <ol className="list-decimal space-y-1.5 pl-5 text-sm leading-relaxed text-slate-600">
-              <li>Opens the shared link, taps <b>Camera check</b>, enters their team acronym.</li>
-              <li>Sets the camera’s clock to match the screen exactly — date, hour, minute, timezone.</li>
-              <li>Photographs the clock screen <b>with the camera being checked</b> — its embedded data reveals what the camera believes the time is.</li>
-              <li>Photographs the camera’s playback screen (date/time + JPEG info) and settings screen with their phone — 1–3 photos per camera, up to 5 cameras.</li>
-              <li>Picks brand, model, and purpose (hand camera or light sensor) per camera, and validates.</li>
-            </ol>
-          </Sub>
-          <Sub title="What happens then">
-            <ul className="space-y-1.5 text-sm leading-relaxed text-slate-600">
-              <li>• <b>All checks pass → auto-accepted.</b> You don’t need to do anything.</li>
-              <li>• <b>Clear failure → auto-denied</b> with the exact reasons — the photographer sees what to fix, retakes, resubmits.</li>
-              <li>• <b>Warnings → pending your review</b> in the Camera check tab. You only decide the ambiguous middle.</li>
-            </ul>
-          </Sub>
-          <DocImage
-            shot="camera-check-tab"
-            caption="Your review queue — one row per roster member, live-updating, with the verified count in the title."
-          />
-          <ul className="space-y-1.5 text-sm leading-relaxed text-slate-600">
-            <li>• <b>Accept / Deny</b> on pending rows — deny requires a written reason, emailed to the photographer automatically. Write it as instructions (“your clock is 2 hours ahead — still on home time”).</li>
-            <li>• False positive? <b>Accept anyway</b> overrides even auto-denied submissions — unusual camera models sometimes confuse the checks.</li>
-            <li>• Chase the “Hasn’t sent camera check” rows before race day — traveling across timezones with a camera still on home time is the classic failure.</li>
-          </ul>
-        </Section>
-
-        <Section id="send-gpx" title="Send GPX" intro="Race morning’s most important question: is every position actually manned? Send GPX lets photographers check in from their spots with one tap — outdoor events only.">
-          <div className="grid gap-4 xl:grid-cols-2">
-            <DocImage shot="sendgpx-gate" caption="Photographers enter their acronym — verified against the roster." />
-            <DocImage shot="sendgpx-type" caption="Then pick hand camera or automated camera (LS 1 / LS 2), and one of their assigned spots." />
+        <Section
+          id="settings"
+          title="Settings, status and access"
+          intro="Settings holds event identity, lifecycle override, team-leader access, sharing controls and deletion."
+        >
+          <DocImage shot="settings-panel" caption="Changing status manually pins manual mode. The purple control marks manual or legacy-protected mode and offers Resume automatic." />
+          <div className="grid gap-5 xl:grid-cols-3">
+            <StepGrid>
+              <Sub title="Event details">
+                <p className="text-sm leading-relaxed text-slate-600">Edit type, dates, location, organizer, website and best-of reference. Changes to dates or type can alter lifecycle behavior, tactic structure, readiness applicability, GPX attribution and exports.</p>
+              </Sub>
+            </StepGrid>
+            <StepGrid>
+              <Sub title="Team leaders">
+                <p className="text-sm leading-relaxed text-slate-600">The creator is the owner. Add co-leaders for collaborative operational editing. Ownership-only controls such as sharing/deletion remain with the owner; admins have separate operational capabilities.</p>
+              </Sub>
+            </StepGrid>
+            <StepGrid>
+              <Sub title="Danger zone">
+                <p className="text-sm leading-relaxed text-slate-600">Deleting permanently removes the event, positions and file metadata after confirmation. Do not use deletion as a cleanup shortcut for a duplicated experiment unless you are certain.</p>
+              </Sub>
+            </StepGrid>
           </div>
-          <ul className="space-y-2 text-sm leading-relaxed text-slate-600">
-            <li><b>Only their own spots appear</b> — the list comes from their assignments in the published tactic. “You have no spots assigned” means an acronym typo, no assignment — or an unpublished day.</li>
-            <li><b>One-time GPS capture</b> — send unlocks at ±5 m accuracy, or after 20 seconds with the best available fix. Nothing is tracked continuously.</li>
-            <li><b>Light sensors</b> — one check-in per automated camera (LS 1, LS 2); the log distinguishes them in the tag: <code className="rounded bg-slate-100 px-1">MJD2</code> is MJD’s hand camera at their 2nd spot, <code className="rounded bg-slate-100 px-1">MJD2LS1</code> the LS-1 there.</li>
-            <li><b>Re-sends sequence, not duplicate</b> — (#2), (#3)… when someone repositions.</li>
-            <li><b>You watch the log fill in</b> in Course &amp; Positions — gaps tell you exactly who to call before the race starts.</li>
-          </ul>
         </Section>
 
-        <Section id="settings" title="Settings" intro="Event details, statuses, co-leaders, the share link — and the danger zone.">
-          <DocImage
-            shot="settings"
-            caption="The Settings tab — every creation-time field editable, plus the controls that matter operationally."
-            marks={[
-              { n: 1, x: 20, y: 22 },
-              { n: 2, x: 20, y: 61 },
-              { n: 3, x: 20, y: 78 },
-              { n: 4, x: 20, y: 90 },
-            ]}
-          />
-          <MarkList items={[
-            "<b>Event details</b> — every creation field editable, including the type. The status select pins a manual override when you change it deliberately; Resume automatic hands control back to the engine.",
-            "<b>Team leaders</b> — add co-leaders with full edit access. Everything merges live when two TLs split a race.",
-            "<b>Share link</b> — copy, rotate, revoke. Owner-only.",
-            "<b>Danger zone</b> — deletion is permanent and irreversible, files included. For finished events prefer archiving: history stays intact.",
-          ]} />
-          <Note>
-            A status conflict error on save means someone — or the engine — changed the status since you
-            loaded the page. The workspace refuses to silently revert transitions; refresh and redo the
-            deliberate change.
-          </Note>
-        </Section>
-
-        <Section id="tips" title="Search & practical tips" intro="Small things that save races.">
-          <div className="grid gap-4 md:grid-cols-2">
-            <div>
-              <h3 className="mb-2 text-sm font-bold text-slate-800">The mistakes new TLs make</h3>
-              <ul className="space-y-2 text-[13px] leading-relaxed text-slate-600">
-                <li><b>Publishing too late</b> — photographers plan travel and equipment around assignments. Publish each day as soon as it’s real; editing after publishing is normal.</li>
-                <li><b>Forgetting the end date</b> — multi-day races need it for per-day tabs and correct status timing.</li>
-                <li><b>Acronym drift</b> — the roster says MJD, the tactic says MDJ. Amber “not in team” warnings exist exactly for this.</li>
-                <li><b>Leaving spots unassigned</b> — blocks READY and means nobody is there on race day.</li>
-                <li><b>Never opening Photographer view</b> — if you don’t look at what they see, you don’t know what you’re publishing.</li>
-              </ul>
-            </div>
-            <div>
-              <h3 className="mb-2 text-sm font-bold text-slate-800">How experienced TLs work</h3>
-              <ul className="space-y-2 text-[13px] leading-relaxed text-slate-600">
-                <li><b>Template everything</b> — briefing, checklists, HYROX breaks live in the Bookshelf; new events start half-finished.</li>
-                <li><b>Copy days forward</b> instead of rebuilding, then run the Analysis pass once at the end.</li>
-                <li><b>Publish early, edit often</b> — the live page is a feature, not a risk.</li>
-                <li><b>Race morning is for the GPX log</b>, not phone calls — spots light up as the team checks in.</li>
-                <li><b>Archive when done</b> — a clean dashboard is a fast dashboard.</li>
-              </ul>
-            </div>
+        <Section
+          id="reference"
+          title="Behavior reference"
+          intro="Concise rules to check before making race-day decisions."
+        >
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <table className="hidden w-full text-left text-sm md:table">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                  <th className="px-4 py-2.5 font-semibold">Behavior</th>
+                  <th className="px-4 py-2.5 font-semibold">Exact meaning</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-slate-600">
+                <tr><td className="px-4 py-2.5 font-semibold text-slate-800">Autosave</td><td className="px-4 py-2.5">Writes to the server when acknowledged; it does not notify photographers or co-leaders.</td></tr>
+                <tr><td className="px-4 py-2.5 font-semibold text-slate-800">Publication</td><td className="px-4 py-2.5">Controls whether tactic content is sent to the public page. Edits/restores/generator Apply can affect already-published content immediately after save.</td></tr>
+                <tr><td className="px-4 py-2.5 font-semibold text-slate-800">Revision retention</td><td className="px-4 py-2.5">Through the event plus 10 complete event-local calendar days after the final event day, subject to retention policy, caps and recovery protections; not permanent storage.</td></tr>
+                <tr><td className="px-4 py-2.5 font-semibold text-slate-800">Rotation generation</td><td className="px-4 py-2.5">A deterministic proposal. TLs review, edit and explicitly apply; nothing publishes automatically.</td></tr>
+                <tr><td className="px-4 py-2.5 font-semibold text-slate-800">Daily jumpers</td><td className="px-4 py-2.5">Confirmed jumpers are excluded from generated primary-station assignments for their designated day; manual cover use remains a TL decision.</td></tr>
+                <tr><td className="px-4 py-2.5 font-semibold text-slate-800">Send GPX</td><td className="px-4 py-2.5">One-shot location reports, not continuous tracking. Names use each photographer’s individual published daily assignment sequence, with LS slot suffix where applicable.</td></tr>
+                <tr><td className="px-4 py-2.5 font-semibold text-slate-800">Dates vs timestamps</td><td className="px-4 py-2.5">Assignment day and server submission instant are separate facts. Event dates/times are civil event values; real instants are shown with explicit event-local context where supported.</td></tr>
+                <tr><td className="px-4 py-2.5 font-semibold text-slate-800">Operations</td><td className="px-4 py-2.5">Outdoor-only race-day operations. It is not available for HYROX/Fitness Indoor and is not an official post-event report.</td></tr>
+                <tr><td className="px-4 py-2.5 font-semibold text-slate-800">Offline reference</td><td className="px-4 py-2.5">Use tactic PDF, per-day HYROX PDFs and hotel PDF. There is no bundled offline print pack, offline cache or post-event report export.</td></tr>
+              </tbody>
+            </table>
+            <dl className="divide-y divide-slate-100 md:hidden">
+              {[
+                ["Autosave", "Writes to the server when acknowledged; it does not notify photographers or co-leaders."],
+                ["Publication", "Controls whether tactic content is sent to the public page. Edits, restores and generator Apply can affect already-published content immediately after save."],
+                ["Revision retention", "Through the event plus 10 complete event-local calendar days after the final event day, subject to retention policy, caps and recovery protections; not permanent storage."],
+                ["Rotation generation", "A deterministic proposal. TLs review, edit and explicitly apply; nothing publishes automatically."],
+                ["Daily jumpers", "Confirmed jumpers are excluded from generated primary-station assignments for their designated day; manual cover use remains a TL decision."],
+                ["Send GPX", "One-shot location reports, not continuous tracking. Names use each photographer’s individual published daily assignment sequence, with LS slot suffix where applicable."],
+                ["Dates vs timestamps", "Assignment day and server submission instant are separate facts. Event dates/times are civil event values; real instants are shown with explicit event-local context where supported."],
+                ["Operations", "Outdoor-only race-day operations. It is not available for HYROX/Fitness Indoor and is not an official post-event report."],
+                ["Offline reference", "Use tactic PDF, per-day HYROX PDFs and hotel PDF. There is no bundled offline print pack, offline cache or post-event report export."],
+              ].map(([term, body]) => (
+                <div key={term} className="px-4 py-3">
+                  <dt className="text-sm font-semibold text-slate-800">{term}</dt>
+                  <dd className="mt-1 text-sm leading-relaxed text-slate-600">{body}</dd>
+                </div>
+              ))}
+            </dl>
           </div>
-          <DocImage shot="search" caption="Global search — the fastest way back to any event." />
-          <Sub title="When something looks wrong">
-            <ul className="space-y-1.5 text-sm leading-relaxed text-slate-600">
-              <li>• <b>Red save error</b> — your last change didn’t reach the server. Check connectivity before editing on.</li>
-              <li>• <b>Data looks stale</b> — the workspace refreshes itself every few seconds; if a co-leader’s change hasn’t appeared, reload. Your edits are safe on the server.</li>
-              <li>• <b>Status won’t flip to READY</b> — read the requirement hints in Settings: missing roster, unstaffed spots, or unpublished days. It’s a checklist, not a bug.</li>
-              <li>• <b>A photographer can’t use a tool</b> — almost always acronym mismatch or an unpublished day. Verify against the roster first.</li>
-            </ul>
-          </Sub>
+          <ExpectedResult>
+            You can now use the navigation filter or anchors to jump directly to the workflow you need; no sequence, completion tracking or lesson progress is required.
+          </ExpectedResult>
         </Section>
       </div>
     </div>

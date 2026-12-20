@@ -4,6 +4,7 @@ import { STATUS_META } from "@/lib/design";
 import { cn } from "@/lib/utils";
 import { Badge, Card } from "@/components/ui";
 import AssignTl from "@/components/AssignTl";
+import { EventCardMenu } from "@/components/DuplicateEvent";
 import type { EventDTO } from "@/types";
 
 /** Fixed-date safe: parse YYYY-MM-DD at local noon, never UTC. */
@@ -82,8 +83,11 @@ export default function EventCard({
                 <span className={cn("h-1.5 w-1.5 rounded-full", st.dot)} />
                 {st.label}
               </Badge>
-              <span className="truncate text-[11px] font-medium uppercase tracking-wide text-slate-400">
-                {e.type}
+              <span className="flex shrink-0 items-center gap-0.5">
+                <span className="truncate text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                  {e.type}
+                </span>
+                <EventCardMenu eventId={e.id} eventName={e.name} />
               </span>
             </div>
             <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-slate-900 sm:text-base">

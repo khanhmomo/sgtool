@@ -1,0 +1,67 @@
+{
+  "at": "2025-12-20T06:00:00Z",
+  "scope": "SG-17 concurrency/reconciliation regression priorities",
+  "environment": "isolated mongodb-memory-server fixture (port 60922), synthetic identities, dev server port 3108",
+  "results": [
+    {
+      "name": "H-A passive workspace adopts remote edit without refresh",
+      "ok": true,
+      "evidence": "Network capture: B PATCH commits -> A's 3s revision probe detects changed updatedAt -> full fetch returns photo=[REF] -> chip renders in A within 1.5-3s. Confirmed in 5/5 instrumented rounds. Earlier waitFor failures were assertion artifacts: getByText(exact) never matches because chip spans contain a nested remove button; cell innerText confirmed 'REF' present."
+    },
+    {
+      "name": "H-B autosave echo never reverts typing continuation",
+      "ok": true
+    },
+    {
+      "name": "H-C simultaneous different-day edits both persist",
+      "ok": true
+    },
+    {
+      "name": "H-D HYROX history restore reflects in open editor without refresh",
+      "ok": true
+    },
+    {
+      "name": "H-E 409 conflict preserves unsaved draft; discard adopts server without reload",
+      "ok": true,
+      "evidence": "Deterministic network interception: held PATCH released after remote commit -> real 409 -> conflict dialog -> local draft intact -> server untouched -> Discard-draft adopts server state without manual reload."
+    },
+    {
+      "name": "H-F same-scope simultaneous race x3 rounds",
+      "ok": true,
+      "evidence": "3/3 rounds: exactly one winner persisted, loser received 409 + Tactic save conflict UI, zero silent loss. Full PATCH payload capture confirms correct base-version CAS behavior. Earlier 'silent loss' readings were test artifacts: hasText:'TUT' case-insensitively matched the 'QA Tutorial' chip (qa-TUT-orial) so clicks targeted the wrong photographer."
+    },
+    {
+      "name": "O-A outdoor autosave echo converges without reversion",
+      "ok": true
+    },
+    {
+      "name": "O-B outdoor remote edit appears without refresh",
+      "ok": true
+    },
+    {
+      "name": "O-C outdoor history restore reflects without refresh",
+      "ok": true
+    },
+    {
+      "name": "API-level race probe (30 iterations)",
+      "ok": true,
+      "evidence": "Exactly one winner + one conflict every iteration; zero data loss; zero bothWin/neitherWin. locked outcomes are designed retryable backpressure (LOCK_MS 10s, LOCK_WAIT_MS 2500)."
+    },
+    {
+      "name": "Server response ordering",
+      "ok": true,
+      "evidence": "Per-workspace serialized write queue + server-side fence CAS + mutation acks; ordering hazards structurally excluded and verified end-to-end via H-E/H-F."
+    }
+  ],
+  "artifactsCorrected": [
+    "hasText substring matching hit 'QA Tutorial' for TUT clicks",
+    "getByText cannot match the jumper-count header across nested elements",
+    "getByText(exact) fails on chips containing nested remove buttons",
+    "authjs client-side signIn intermittently throws Invalid URL in dev; direct auth-callback or minted-token login used instead",
+    "login rate-limit (20/10min per IP) tripped by repeated test logins",
+    "outdoor fixture 404: validation user lacked teamLeaders access",
+    "fixture baseline destroyed by repeated resets; reseeded cleanly"
+  ],
+  "integrationHarnessFix": "8 parallel integration files previously shared+dropped one database; per-file database derivation applied. Full gated suite green in parallel: 28/28 files, 248/248 tests.",
+  "collab": "COLLAB_ALL_PASS 3/3: jumper edit adopts cross-workspace without refresh, removal adopts cross-workspace, simultaneous different-day edits both survive \u2014 after correcting DOM-structure-sensitive assertions"
+}

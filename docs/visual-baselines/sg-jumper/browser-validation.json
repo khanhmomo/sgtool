@@ -1,0 +1,145 @@
+{
+  "results": [
+    {
+      "name": "empty daily jumper pool remains visible below Team pool",
+      "ok": true,
+      "details": {
+        "text": "JUMPER POOL · 0\n\nBOTH SHIFTS\n\nNo jumpers selected\n\nAdd jumpers\nCopy"
+      }
+    },
+    {
+      "name": "searchable multi-select adds a jumper and autosaves without removing existing primary assignments",
+      "ok": true,
+      "details": {
+        "jumpers": [
+          "TUT"
+        ]
+      }
+    },
+    {
+      "name": "multiple jumpers can be selected and individually removed",
+      "ok": true,
+      "details": {
+        "jumpers": [
+          "TUT"
+        ]
+      }
+    },
+    {
+      "name": "explicit conflict control removes only the chosen primary cell",
+      "ok": true,
+      "details": {
+        "shift1": [],
+        "shift2": [
+          "TUT"
+        ],
+        "jumpers": [
+          "TUT"
+        ]
+      }
+    },
+    {
+      "name": "jumper remains available for manual cover assignment",
+      "ok": true,
+      "details": {
+        "cover": [
+          "TUT"
+        ],
+        "jumpers": [
+          "TUT"
+        ]
+      }
+    },
+    {
+      "name": "copy control copies the selection only to selected event days",
+      "ok": true,
+      "details": {
+        "day1": [
+          "TUT"
+        ],
+        "day2": [
+          "TUT"
+        ]
+      }
+    },
+    {
+      "name": "switching days immediately shows independent day-scoped pools",
+      "ok": true,
+      "details": {
+        "day1": [
+          "TUT"
+        ],
+        "day2": [
+          "SYN",
+          "TUT"
+        ]
+      }
+    },
+    {
+      "name": "jumper pools persist across refresh and navigation",
+      "ok": true,
+      "details": {
+        "day1": [
+          "TUT"
+        ],
+        "day2": [
+          "SYN",
+          "TUT"
+        ]
+      }
+    },
+    {
+      "name": "generator prepopulates saved daily pools and Cancel discards unapplied edits",
+      "ok": true,
+      "details": {
+        "before1": [
+          "TUT"
+        ],
+        "after1": [
+          "TUT"
+        ]
+      }
+    },
+    {
+      "name": "generator Apply atomically persists modified jumpers and excludes them from generated primaries",
+      "ok": true,
+      "details": {
+        "day1": [
+          "EXM",
+          "TUT"
+        ],
+        "day2": [
+          "SYN",
+          "TUT"
+        ]
+      }
+    },
+    {
+      "name": "private jumper data is absent from the photographer public DTO/page",
+      "ok": true,
+      "details": {}
+    },
+    {
+      "name": "desktop layout has no horizontal document overflow",
+      "ok": true,
+      "details": {
+        "innerWidth": 1440,
+        "scrollWidth": 1440,
+        "overflow": false
+      }
+    },
+    {
+      "name": "mobile jumper pool is compact, interactive and does not overflow horizontally",
+      "ok": true,
+      "details": {
+        "innerWidth": 390,
+        "scrollWidth": 390,
+        "overflow": false,
+        "poolBottom": 887.25
+      }
+    }
+  ],
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failedResources": []
+}

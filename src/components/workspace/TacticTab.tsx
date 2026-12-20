@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ClipboardList,
   Plus,
@@ -14,13 +14,24 @@ import {
   Pencil,
   X,
   Download,
+  History,
 } from "lucide-react";
 import { AnchoredPopover, Button, Card, CardHeader, Empty, Input, Select, Textarea, Notice } from "@/components/ui";
 import { uid, spotMapUrl, fmtDate, dateRangeYmd } from "@/lib/utils";
-import type { TacticCategory, TacticDay, TacticRow } from "@/types";
+import type { EventDTO, TacticCategory, TacticDay, TacticRow } from "@/types";
+import {
+  canon,
+  canonScopeContent,
+  mergeVersionedScopes,
+  tacticDayKey as tacticScopeKey,
+  withTacticScopeMeta,
+} from "@/lib/tactic-meta";
 import type { TabProps } from "./EventWorkspace";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { useLiveState } from "./useLiveState";
 import HyroxTactic from "./HyroxTactic";
+import TacticIssues from "./TacticIssues";
+import type { TacticIssue } from "@/lib/tactic-issues";
 import { useAutosave } from "./autosave";
 
 const LENS_OPTIONS = ["24-70 / 16-35", "70-200"];
@@ -218,9 +229,38 @@ const newRow = (spot = ""): TacticRow => ({
 
 const dateRange = (start: string, end: string) => dateRangeYmd(start, end, 30);
 
-export default function TacticTab({ event, patch, setEvent, saving }: TabProps) {
+function buildTacticDays(event: EventDTO, baseMultiDay: boolean): TacticDay[] {
+  const decorate = (d: TacticDay): TacticDay =>
+    withTacticScopeMeta(event.id, "tactic-day", tacticScopeKey(d), d);
+  const saved = event.tacticDays || [];
+  if (!baseMultiDay && !saved.length) return [];
+  // Once the TL has added/removed tabs manually, the saved list is the source
+  // of truth — auto date tabs are never re-generated behind their back.
+  if (event.tacticManaged || saved.some((d) => d.label)) {
+    return saved.map((d) => decorate({ ...d, published: !!d.published }));
+  }
+  // Days follow the event's start→end date range exactly; saved rows are
+  // merged in for matching dates (stale saved days outside the range drop).
+  const range = dateRange(event.date.slice(0, 10), (event.endDate || "").slice(0, 10));
+  const sorted = range.length ? range : [saved[0]?.date || ""];
+  return sorted.map((date, i) => {
+    const match = saved.find((d) => d.date === date);
+    return decorate({
+      ...match,
+      date,
+      rows: match?.rows ?? (i === 0 && !saved.length ? event.tactic || [] : []),
+      callTime: match?.callTime || "",
+      note: match?.note || "",
+      published: !!match?.published,
+    });
+  });
+}
+
+export default function TacticTab({ event, patch, setEvent, saving, writeClientId, openTacticHistory, tacticDraftCopyRef, openWorkspaceTab, focusDay, focusTarget, focusNonce }: TabProps) {
+  const requestedDay = focusDay || "";
   const isIronman = /ironman|triathlon/i.test(event.type);
   const isFitnessIndoor = /fitness\s*indoor/i.test(event.type);
+  const isHyroxEvent = /hyrox/i.test(event.type);
   // Any event spanning 2+ calendar days gets per-day tactic tables (each with its
   // own call time + day note) — plus the known multi-day types as a fallback for
   // events missing an endDate.
@@ -232,40 +272,66 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
 
   // Fitness Indoor: one tactic table per event day (tacticDays). Legacy events
   // stored in `tactic` seed day 1 on first open.
-  const [days, setDays] = useState<TacticDay[]>(() => {
-    const saved = event.tacticDays || [];
-    if (!baseMultiDay && !saved.length) return [];
-    // Once the TL has added/removed tabs manually, the saved list is the source
-    // of truth — auto date tabs are never re-generated behind their back.
-    // (Labeled tabs also prove managed mode even if the flag is missing.)
-    if (event.tacticManaged || saved.some((d) => d.label)) {
-      return saved.map((d) => ({ ...d, published: !!d.published }));
-    }
-    // Days follow the event's start→end date range exactly; saved rows are
-    // merged in for matching dates (stale saved days outside the range drop).
-    const range = dateRange(event.date.slice(0, 10), (event.endDate || "").slice(0, 10));
-    const sorted = range.length ? range : [saved[0]?.date || ""];
-    return sorted.map((date, i) => {
-      const match = saved.find((d) => d.date === date);
-      return {
-        date,
-        rows: match?.rows ?? (i === 0 && !saved.length ? event.tactic || [] : []),
-        callTime: match?.callTime || "",
-        note: match?.note || "",
-        published: !!match?.published,
-      };
-    });
-  });
+  const [days, setDays] = useState<TacticDay[]>(() => buildTacticDays(event, baseMultiDay));
   // Tabs are keyed by label for named (category) tabs — dates can be edited
   // without detaching the active tab; plain date tabs key on the date.
-  const dayKey = (d: TacticDay) => (d.label ? `|${d.label}` : `${d.date}|`);
-  const [activeDate, setActiveDate] = useState(() => dayKey(days[0] || { date: "", rows: [] }));
+  const dayKey = (d: TacticDay) => tacticScopeKey(d);
+  const [activeDate, setActiveDate] = useState(() => {
+    const requested = requestedDay ? days.find((d) => dayKey(d) === requestedDay || d.date === requestedDay) : undefined;
+    return dayKey(requested || days[0] || { date: "", rows: [] });
+  });
+  const [highlightedRow, setHighlightedRow] = useState("");
+  useEffect(() => {
+    if (!focusTarget) return;
+    let clearFlash: number | undefined;
+    let locate = 0;
+    let attempts = 0;
+    const tryLocate = () => {
+      const el = [...document.querySelectorAll<HTMLElement>("[data-tactic-row]")]
+        .find((x) => x.dataset.tacticRow === focusTarget && x.getClientRects().length > 0);
+      if (!el) {
+        if (++attempts < 12) locate = window.setTimeout(tryLocate, 100);
+        return;
+      }
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      setHighlightedRow(focusTarget);
+      clearFlash = window.setTimeout(() => setHighlightedRow(""), 3500);
+    };
+    locate = window.setTimeout(tryLocate, 80);
+    return () => {
+      window.clearTimeout(locate);
+      if (clearFlash) window.clearTimeout(clearFlash);
+    };
+  }, [focusTarget, focusNonce, activeDate]);
   const byKey = (key: string) => days.find((d) => dayKey(d) === key);
   // Tab mode: implied by the event shape, or once the TL creates a tab
   const multiDay = baseMultiDay || days.length > 0;
-  const [rowsState, setRowsState] = useLiveState<TacticRow[]>(event.tactic || []);
+  const [rowsState, setRowsState, rowsSync] = useLiveState<TacticRow[]>(event.tactic || [], {
+    version: event.tacticVersion,
+    writer: event.tacticWriter,
+    clientId: writeClientId,
+  });
   const [notes, setNotes] = useLiveState(event.notes || "");
-  useAutosave(rowsState, patch, (v) => ({ tactic: v }));
+  useAutosave(rowsState, patch, (v) => ({ tactic: v, tacticBaseVersion: rowsSync.baseVersion }));
+
+  // Live per-day merge with version lineage. Own save echoes advance versions
+  // even when typing continued in-flight; remote writes are adopted only when
+  // the scope is clean, so dirty local work is preserved for a real 409.
+  // The merge must not run inside a setDays updater: it mutates syncBaseRef as
+  // a side effect, and React may invoke updaters more than once (StrictMode and
+  // concurrent retries). A repeat invocation would see the already-advanced
+  // base, misclassify the echo as a conflict and preserve stale local content.
+  const syncBaseRef = useRef(new Map<string, { fp: string; version: number }>());
+  const daysRef = useRef(days);
+  useEffect(() => {
+    daysRef.current = days;
+  }, [days]);
+  useEffect(() => {
+    const incoming = buildTacticDays(event, baseMultiDay);
+    const merged = mergeVersionedScopes(daysRef.current, incoming, syncBaseRef.current, writeClientId);
+    syncBaseRef.current = merged.base;
+    if (merged.changed) setDays(merged.days);
+  }, [event, baseMultiDay, writeClientId]);
   // True once the TL adds/removes a tab — then saved tacticDays stay authoritative
   const [managed, setManaged] = useState(
     !!event.tacticManaged || !!(event.tacticDays || []).some((d) => d.label)
@@ -274,35 +340,123 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
   // renders its own editor before this; Fitness Indoor is excluded)
   const canManageTabs = !isFitnessIndoor;
   const eventRange = dateRange(event.date.slice(0, 10), (event.endDate || "").slice(0, 10));
-  useAutosave(days, patch, (v) => {
+  const revisionReasonRef = useRef<"bulk" | "generate" | null>(null);
+  const [deletedScopes, setDeletedScopes] = useState<Map<string, { sid: string; key: string; baseVersion: number }>>(() => new Map());
+  const [dirtyDayScopes, setDirtyDayScopes] = useState<Set<string>>(() => new Set());
+  const markDayDirty = (key: string) => {
+    const d = byKey(key);
+    const sid = String(d?._sid || "");
+    if (!sid) return;
+    setDirtyDayScopes((cur) => {
+      if (cur.has(sid)) return cur;
+      const next = new Set(cur);
+      next.add(sid);
+      return next;
+    });
+  };
+  const daysSaveState = canon(days.map((d) => canonScopeContent(d)));
+  const buildDaysPatch = (sourceDays: TacticDay[], touchedSid = "") => {
     // In-range event dates are always persisted — removing one tab must not
     // wipe the other (still empty) date tabs once the list is authoritative.
-    const filtered = v.filter(
+    const filtered = sourceDays.filter(
       (d) => d.rows.length || d.callTime || d.note || d.published || d.label || (d.categories?.length ?? 0) > 0 || eventRange.includes(d.date)
     );
     // Per-day merge metadata: the server only overwrites days that differ
     // from our last-known server state — a stale editor can't clobber
     // another TL's edits on days it never touched.
     const server = event.tacticDays || [];
+    const deleted = [...deletedScopes.values()].filter((x) =>
+      server.some((sd) => sd._sid === x.sid)
+    );
+    const revisionReason = revisionReasonRef.current;
+    revisionReasonRef.current = null;
+    const dirtyIds = new Set(dirtyDayScopes);
+    if (touchedSid) dirtyIds.add(touchedSid);
     return {
       tacticDays: filtered,
       tacticDayChanged: filtered
-        .filter((d) => !server.some((sd) => dayKey(sd) === dayKey(d) && JSON.stringify(sd) === JSON.stringify(d)))
-        .map(dayKey),
+        .filter((d) => dirtyIds.has(String(d._sid)))
+        .filter((d) => !server.some((sd) => sd._sid === d._sid && canonScopeContent(sd) === canonScopeContent(d)))
+        .map((d) => String(d._sid || "")),
       tacticDayBaseKeys: server.map(dayKey),
+      tacticDayDeletedScopes: deleted,
+      ...(revisionReason ? { tacticRevisionReason: revisionReason } : {}),
       ...(managed ? { tacticManaged: true } : {}),
     };
-  });
+  };
+  useAutosave(daysSaveState, patch, () => buildDaysPatch(days));
   useAutosave(notes, patch, (v) => ({ notes: v }));
+
+  // Conflict recovery escape hatch: copy the complete local tactic draft (not
+  // just the visible rows) so a TL can reconcile manually before discarding.
+  useEffect(() => {
+    if (!tacticDraftCopyRef || isHyroxEvent) return;
+    const copy = async () => copyTextToClipboard(JSON.stringify({
+      kind: "outdoor-tactic-draft",
+      eventId: event.id,
+      eventName: event.name,
+      copiedAt: new Date().toISOString(),
+      note: "Private unsaved editor draft copied after a save conflict. Use for manual recovery; do not paste into public channels.",
+      activeScopeKey: activeDate,
+      tacticDays: days,
+      legacyRows: rowsState,
+    }, null, 2));
+    tacticDraftCopyRef.current = copy;
+    return () => {
+      if (tacticDraftCopyRef.current === copy) tacticDraftCopyRef.current = null;
+    };
+  }, [tacticDraftCopyRef, isHyroxEvent, event.id, event.name, activeDate, days, rowsState]);
 
   // Categories — named sub-tables inside a date tactic ("Kids race" etc.),
   // same role as shifts in the HYROX editor. "main" = the day's own rows.
   // Stored with the day key so switching days naturally falls back to "main".
-  const [catTab, setCatTab] = useState({ key: activeDate, cat: "main" });
-  const activeCat = catTab.key === activeDate ? catTab.cat : "main";
-  const setActiveCat = (cat: string) => setCatTab({ key: activeDate, cat });
   const activeDay = byKey(activeDate);
   const cats = activeDay?.categories || [];
+  // Readiness deep links identify a row, not its containing category. The
+  // editor remounts when entering the Tactic tab, so infer the initial
+  // category once here without pinning later manual category navigation.
+  const initialFocusedCat = (() => {
+    if (!focusTarget || !activeDay) return "main";
+    if ((activeDay.rows || []).some((r) => r.id === focusTarget)) return "main";
+    return cats.find((c) => (c.rows || []).some((r) => r.id === focusTarget))?.id || "main";
+  })();
+  const [catTab, setCatTab] = useState({ key: activeDate, cat: initialFocusedCat });
+  const activeCat = catTab.key === activeDate ? catTab.cat : "main";
+  const setActiveCat = (cat: string) => setCatTab({ key: activeDate, cat });
+
+  // Post-mount deep-link navigation. Entering the tab remounts the editor, but
+  // issue/readiness links triggered while the tab is already open only update
+  // the focus props — react by selecting the target day and the category that
+  // actually contains the row. focusNonce retriggers repeat clicks on the
+  // same target after manual navigation away from it. Render-time adjustment
+  // is the documented React pattern for prop-derived state (no effect cascade).
+  const focusSig = `${focusNonce}|${focusDay}|${focusTarget}`;
+  const [appliedFocusSig, setAppliedFocusSig] = useState(focusSig);
+  if (focusSig !== appliedFocusSig) {
+    setAppliedFocusSig(focusSig);
+    if (focusDay || focusTarget) {
+      const target = focusDay
+        ? days.find((d) => dayKey(d) === focusDay || d.date === focusDay)
+        : byKey(activeDate);
+      if (target) {
+        const key = dayKey(target);
+        if (key !== activeDate) setActiveDate(key);
+        if (focusTarget) {
+          const cat = (target.rows || []).some((r) => r.id === focusTarget)
+            ? "main"
+            : (target.categories || []).find((c) => (c.rows || []).some((r) => r.id === focusTarget))?.id;
+          if (cat) setCatTab({ key, cat });
+        }
+      }
+    }
+  }
+
+  // Issue analysis uses the live editor state, not the lagging server mirror —
+  // rows edited seconds ago must not produce stale findings.
+  const issueEvent = { ...event, tactic: rowsState, tacticDays: days };
+  const navigateToIssue = (issue: TacticIssue) => {
+    openWorkspaceTab?.("tactic", { day: issue.day, focus: issue.focus });
+  };
 
   const rows = multiDay
     ? activeCat === "main"
@@ -311,18 +465,41 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
     : rowsState;
   const setDayField = (key: "callTime" | "note" | "published" | "date" | "endDate" | "mainName" | "label", value: string | boolean) => {
     if (!multiDay) return;
+    markDayDirty(activeDate);
     setDays((ds) => ds.map((d) => (dayKey(d) === activeDate ? { ...d, [key]: value } : d)));
   };
-  // Photographers only see a tactic once it's published
+  // Photographers only see a tactic once it's published. Multi-day editor data
+  // carries the requested flag immediately so a subsequent row autosave cannot
+  // revert it, while the visible control remains pending until the server write
+  // is acknowledged. Failure restores only that day's publication flag.
   const published = multiDay
     ? !!byKey(activeDate)?.published
     : !!event.tacticPublished;
+  const [publishPending, setPublishPending] = useState<{ target: boolean } | null>(null);
+  const confirmedPublished = publishPending ? !publishPending.target : published;
   const togglePublished = () => {
-    if (multiDay) setDayField("published", !published);
-    else patch({ tacticPublished: !published });
+    if (publishPending) return;
+    const target = !published;
+    setPublishPending({ target });
+    let request: Promise<boolean>;
+    if (multiDay) {
+      const publishKey = activeDate;
+      const publishSid = String(byKey(activeDate)?._sid || "");
+      const nextDays = days.map((d) => (dayKey(d) === publishKey ? { ...d, published: target } : d));
+      markDayDirty(activeDate);
+      setDays(nextDays);
+      request = patch(buildDaysPatch(nextDays, publishSid));
+      void request.then((ok) => {
+        if (!ok) setDays((cur) => cur.map((d) => (dayKey(d) === publishKey ? { ...d, published: !target } : d)));
+      }).finally(() => setPublishPending(null));
+    } else {
+      request = patch({ tacticPublished: target, tacticBaseVersion: rowsSync.baseVersion });
+      void request.finally(() => setPublishPending(null));
+    }
   };
   const setRows = (fn: (rs: TacticRow[]) => TacticRow[]) => {
     if (multiDay) {
+      markDayDirty(activeDate);
       setDays((ds) =>
         ds.map((d) => {
           if (dayKey(d) !== activeDate) return d;
@@ -352,6 +529,7 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
     const d = byKey(key);
     if (!d) return;
     const trimmed = label.trim();
+    markDayDirty(key);
     setDays((ds) => ds.map((x) => (dayKey(x) === key ? { ...x, label: trimmed || undefined } : x)));
     // Renaming a named tab changes its key — keep the active tab selected
     if (activeDate === key) setActiveDate(dayKey({ ...d, label: trimmed || undefined }));
@@ -359,6 +537,7 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
   }
 
   function renameCategory(id: string, name: string) {
+    markDayDirty(activeDate);
     setDays((ds) =>
       ds.map((d) =>
         dayKey(d) === activeDate
@@ -373,6 +552,7 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
     const name = newCat.trim();
     if (!name) return;
     const c: TacticCategory = { id: uid(), name, rows: [] };
+    markDayDirty(activeDate);
     setDays((ds) =>
       ds.map((d) => (dayKey(d) === activeDate ? { ...d, categories: [...(d.categories || []), c] } : d))
     );
@@ -385,6 +565,7 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
     const c = cats.find((x) => x.id === id);
     if (!c) return;
     if (!confirm(`Remove category "${c.name}"? Its rows will be deleted.`)) return;
+    markDayDirty(activeDate);
     setDays((ds) =>
       ds.map((d) =>
         dayKey(d) === activeDate
@@ -409,6 +590,15 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
     const d = byKey(key);
     if (!d) return;
     if (!confirm(`Remove tactic "${d.label || fmtDate(d.date) || "tab"}"? Its rows will be deleted.`)) return;
+    if (d._sid) {
+      const sid = String(d._sid);
+      const tombstone = { sid, key: d._key || dayKey(d), baseVersion: d._v || 0 };
+      setDeletedScopes((cur) => {
+        const next = new Map(cur);
+        next.set(sid, tombstone);
+        return next;
+      });
+    }
     const next = days.filter((x) => dayKey(x) !== key);
     setDays(next);
     setManaged(true);
@@ -417,7 +607,14 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
 
   function addDateTab(date: string) {
     // First tab on a flat single-day tactic carries the existing rows over
-    const d: TacticDay = { date, rows: days.length === 0 ? rowsState : [], callTime: "", note: "" };
+    const bare: TacticDay = { date, rows: days.length === 0 ? rowsState : [], callTime: "", note: "" };
+    const d = withTacticScopeMeta(event.id, "tactic-day", dayKey(bare), bare);
+    setDeletedScopes((cur) => {
+      const next = new Map(cur);
+      next.delete(String(d._sid));
+      return next;
+    });
+    setDirtyDayScopes((cur) => new Set(cur).add(String(d._sid)));
     setDays((ds) => sortDays([...ds, d]));
     setManaged(true);
     setActiveDate(dayKey(d));
@@ -427,7 +624,14 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
   function addCustomTab() {
     const label = newLabel.trim();
     if (!label) return;
-    const d: TacticDay = { date: "", label, rows: days.length === 0 ? rowsState : [], callTime: "", note: "" };
+    const bare: TacticDay = { date: "", label, rows: days.length === 0 ? rowsState : [], callTime: "", note: "" };
+    const d = withTacticScopeMeta(event.id, "tactic-day", dayKey(bare), bare);
+    setDeletedScopes((cur) => {
+      const next = new Map(cur);
+      next.delete(String(d._sid));
+      return next;
+    });
+    setDirtyDayScopes((cur) => new Set(cur).add(String(d._sid)));
     setDays((ds) => sortDays([...ds, d]));
     setManaged(true);
     setActiveDate(dayKey(d));
@@ -450,6 +654,8 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
   function cloneDay(fromKey: string) {
     const src = byKey(fromKey);
     if (!src) return;
+    revisionReasonRef.current = "bulk";
+    markDayDirty(activeDate);
     setDays((ds) =>
       ds.map((d) =>
         dayKey(d) === activeDate
@@ -489,14 +695,15 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
   }
 
   function generate() {
+    revisionReasonRef.current = "generate";
     setRows((rs) => [...rs, ...(isFitnessIndoor ? fitnessIndoorSkeleton() : ironmanSkeleton())]);
   }
 
   const unassigned = rows.filter((r) => !r.photographer).length;
 
   // HYROX uses a completely different tactic layout (stations / shifts / switches / breaks)
-  if (/hyrox/i.test(event.type)) {
-    return <HyroxTactic event={event} patch={patch} setEvent={setEvent} saving={saving} />;
+  if (isHyroxEvent) {
+    return <HyroxTactic event={event} patch={patch} setEvent={setEvent} saving={saving} writeClientId={writeClientId} openTacticHistory={openTacticHistory} tacticDraftCopyRef={tacticDraftCopyRef} openWorkspaceTab={openWorkspaceTab} focusDay={focusDay} focusTarget={focusTarget} focusNonce={focusNonce} />;
   }
 
   return (
@@ -506,21 +713,23 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
           title={multiDay && activeDate ? `Tactic — ${dayLabel(byKey(activeDate))} (${rows.length} spots)` : `Race tactic (${rows.length} spots)`}
           icon={<ClipboardList size={15} className="text-blue-600" />}
           action={
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={togglePublished}
+                disabled={!!publishPending}
+                aria-busy={!!publishPending}
                 title={published ? "Visible on the photographer link — click to hide" : "Hidden from photographers — click to publish"}
-                className={`relative flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${published ? "bg-emerald-500" : "bg-slate-300"}`}
+                className={`relative flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-70 ${confirmedPublished ? "bg-emerald-500" : "bg-slate-300"}`}
               >
                 <span
-                  className={`absolute flex h-5 w-5 items-center justify-center rounded-full bg-white shadow transition-transform ${published ? "translate-x-[22px]" : "translate-x-0.5"}`}
+                  className={`absolute flex h-5 w-5 items-center justify-center rounded-full bg-white shadow transition-transform ${confirmedPublished ? "translate-x-[22px]" : "translate-x-0.5"}`}
                 >
-                  {published ? <Eye size={11} className="text-emerald-600" /> : <EyeOff size={11} className="text-slate-400" />}
+                  {confirmedPublished ? <Eye size={11} className="text-emerald-600" /> : <EyeOff size={11} className="text-slate-400" />}
                 </span>
               </button>
-              <span className={`text-xs font-semibold ${published ? "text-emerald-600" : "text-slate-400"}`}>
-                {published ? "Published" : "Hidden"}
+              <span aria-live="polite" className={`text-xs font-semibold ${publishPending ? "text-blue-600" : published ? "text-emerald-600" : "text-slate-400"}`}>
+                {publishPending ? (publishPending.target ? "Publishing…" : "Unpublishing…") : published ? "Published" : "Hidden"}
               </span>
               {isIronman && (
                 <Button size="sm" variant="outline" onClick={generate}>
@@ -532,6 +741,19 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
                   <Wand2 size={14} /> Station template
                 </Button>
               )}
+              <TacticIssues event={issueEvent} onNavigate={navigateToIssue} />
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => openTacticHistory?.(
+                  multiDay && activeDay?._sid
+                    ? { scopeType: "tactic-day", scopeKey: String(activeDay._sid), label: dayLabel(activeDay) }
+                    : { scopeType: "legacy", scopeKey: "legacy", label: "Legacy tactic" }
+                )}
+                title="Open private revision history for this tactic scope"
+              >
+                <History size={14} /> History
+              </Button>
               <a
                 href={`/api/events/${event.id}/tactic-pdf`}
                 title="Download the tactic as a styled PDF"
@@ -939,8 +1161,9 @@ export default function TacticTab({ event, patch, setEvent, saving }: TabProps) 
                     return (
                       <tr
                         key={r.id}
+                        data-tactic-row={r.id}
                         style={r.color ? { background: r.color } : undefined}
-                        className="border-b border-slate-100 last:border-0 align-top"
+                        className={`border-b border-slate-100 last:border-0 align-top ${highlightedRow === r.id ? "shadow-[inset_0_0_0_2px_#2563eb]" : ""}`}
                       >
                         <td className="px-2 py-2">
                           <div className="flex items-center gap-0.5">

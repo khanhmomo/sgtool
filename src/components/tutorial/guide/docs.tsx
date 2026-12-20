@@ -91,7 +91,7 @@ export function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section id={id} className="scroll-mt-20 border-t border-slate-200 pt-6 first:border-0 first:pt-0">
+    <section id={id} className="scroll-mt-32 border-t border-slate-200 pt-6 first:border-0 first:pt-0 lg:scroll-mt-20">
       <h2 className="text-lg font-bold tracking-tight text-slate-900">
         <a href={`#${id}`} className="hover:text-blue-700">{title}</a>
       </h2>

@@ -74,7 +74,7 @@ async function GET_handler(req: Request) {
   }
 
   return NextResponse.json({
-    events: events.map(serializeEvent),
+    events: events.map((e) => serializeEvent(e)),
     templates: templates.map(serializeTemplate),
     files: files.map(serializeFile),
     positions,

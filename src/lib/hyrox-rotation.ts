@@ -1,0 +1,1284 @@
+/**
+ * SG-10 — deterministic HYROX rotation generation.
+ *
+ * Pure constraint-solving helpers shared by the preview/apply API and tests.
+ * No AI or randomness: identical event data + identical configuration always
+ * produce the same assignment plan. The generator writes only primary
+ * photographer arrays on non-external HYROX stations. LS crew, jumper cover,
+ * break windows, switch groups, notes and publication state are facts outside
+ * the generated decision surface and are preserved verbatim.
+ */
+import type { EventDTO, HyroxDayPlan, HyroxStationPlan, Photographer } from "@/types";
+import { dateRangeYmd } from "@/lib/utils";
+import { isExternalHyroxStation } from "@/lib/hyrox-analysis";
+import {
+  blankHyroxStation,
+  defaultHyroxTactic,
+  hyroxStationsForType,
+  normalizeHyroxTactic,
+  normalizeHyroxStation,
+} from "@/lib/hyrox-stations";
+import { hasFlash, lensRanges, stationFit, type Fit } from "@/lib/hyrox-station-fit";
+import { canon, canonScopeContent, stripTacticScopeMeta, withTacticScopeMeta } from "@/lib/tactic-meta";
+
+export interface RotationScopeDay {
+  date: string; // YYYY-MM-DD
+  shifts: number[]; // zero-based shift indexes selected for generation
+  /** Explicit desired contiguous shift-row count for this day. Omitted means
+      the existing row count; larger counts create blank template shifts only
+      when the generated plan is explicitly applied. */
+  shiftCount?: number;
+  /** Missing contiguous shift indexes the TL explicitly chose to create. */
+  createShifts?: number[];
+}
+
+export interface RotationPhotographerConfig {
+  tag: string; // roster acronym (or name on legacy/roster-edge fixtures)
+  eligible: boolean;
+  /** Explicitly unavailable scope units, encoded `${date}|${shiftIndex}` */
+  unavailable: string[];
+  /** Explicit qualification restriction. null means no configured restriction. */
+  allowedStations: number[] | null;
+}
+
+export interface RotationStationConfig {
+  stationIndex: number;
+  required: boolean;
+  /** Default target primary photographers per selected shift. Shared roles are slots > 1. */
+  slots: number;
+}
+
+/** Sparse per-day/shift staffing override. Units without an override use the
+    station's default slots, keeping common two-shift events compact to configure. */
+export interface RotationStationUnitConfig {
+  date: string;
+  shift: number;
+  stationIndex: number;
+  slots: number;
+}
+
+/** TL-confirmed daily jumper pool. Jumpers are excluded from generated primary
+    coverage for that civil day but keep LS/cover/break data untouched. */
+export interface RotationJumperConfig {
+  date: string;
+  photographers: string[];
+}
+
+export interface RotationLock {
+  date: string;
+  shift: number;
+  stationIndex: number;
+  /** Exact cell contents to preserve. Empty means the cell must remain empty. */
+  photographers: string[];
+}
+
+export interface RotationOptions {
+  avoidConsecutiveDays: boolean;
+  avoidSameDayRepeats: boolean;
+  avoidSeparateRepeats: boolean;
+  balanceWorkload: boolean;
+  preferEquipmentFit: boolean;
+  preserveExisting: boolean;
+}
+
+export interface RotationConfig {
+  scope: RotationScopeDay[];
+  photographers: RotationPhotographerConfig[];
+  stations: RotationStationConfig[];
+  /** Optional sparse per-unit staffing overrides. */
+  stationUnits?: RotationStationUnitConfig[];
+  /** Optional explicit jumper pools. A listed date replaces its persisted pool;
+      omitted dates conservatively use the pool already stored on the event. */
+  jumpers?: RotationJumperConfig[];
+  locks: RotationLock[];
+  options: RotationOptions;
+}
+
+export interface RotationProblem {
+  code: string;
+  message: string;
+  date?: string;
+  shift?: number;
+  stationIndex?: number;
+  subject?: string;
+}
+
+export interface RotationCellResult {
+  date: string;
+  shift: number;
+  stationIndex: number;
+  station: string;
+  before: string[];
+  after: string[];
+  changed: boolean;
+  locked: boolean;
+  required: boolean;
+  targetSlots: number;
+}
+
+export interface RotationWorkloadRow {
+  tag: string;
+  name: string;
+  /** Primary station assignments in the final plan inside the selected scope. */
+  primary: number;
+  /** Generated primary assignments inside the selected scope. */
+  generated: number;
+  /** Existing LS/external/cover appearances inside the selected scope. */
+  support: number;
+}
+
+export interface RotationUnitSummary {
+  date: string;
+  shift: number;
+  targetSlots: number;
+  eligiblePool: number;
+  jumpers: string[];
+  created: boolean;
+}
+
+export interface RotationSummary {
+  selectedDays: number;
+  selectedUnits: number;
+  targetSlots: number;
+  filledSlots: number;
+  lockedCells: number;
+  changedCells: number;
+  unchangedCells: number;
+  affectedPublishedDays: string[];
+  createdShifts: { date: string; shift: number }[];
+  jumperChanges: { date: string; before: string[]; after: string[] }[];
+  units: RotationUnitSummary[];
+  workload: RotationWorkloadRow[];
+  soft: {
+    sameDayStationRepeats: number;
+    consecutiveDayStationRepeats: number;
+    separateDayStationRepeats: number;
+    equipmentGreen: number;
+    equipmentYellow: number;
+    equipmentRed: number;
+    equipmentUnknown: number;
+  };
+}
+
+export interface RotationGeneration {
+  ok: boolean;
+  problems: RotationProblem[];
+  cells: RotationCellResult[];
+  /** Complete canonical HYROX day array after applying the generated cells. */
+  hyrox: HyroxDayPlan[];
+  changedDates: string[];
+  summary: RotationSummary;
+  /** Fingerprint of the generated decision output, not of the write metadata. */
+  resultFingerprint: string;
+}
+
+export type RotationEvent = Pick<EventDTO, "id" | "type" | "date" | "endDate" | "photographers" | "hyrox">;
+
+const MAX_EVENT_DAYS = 60;
+const MAX_SHIFT_INDEX = 1; // HYROX operationally has at most two shifts per day.
+const MAX_SLOTS_PER_CELL = 6;
+const MAX_ROSTER = 200;
+const MAX_SCOPE_UNITS = 120;
+const MAX_GENERATED_SLOTS = 720;
+
+const cellKey = (date: string, shift: number, stationIndex: number) => `${date}|${shift}|${stationIndex}`;
+const unitKey = (date: string, shift: number) => `${date}|${shift}`;
+const cleanTag = (v: unknown) => String(v || "").trim();
+const sameList = (a: string[], b: string[]) => canon([...a]) === canon([...b]);
+
+/** Civil serial day for YYYY-MM-DD — timezone-independent date arithmetic. */
+function daySerial(ymd: string): number | null {
+  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const y0 = +m[1], mo = +m[2], d = +m[3];
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const y = mo <= 2 ? y0 - 1 : y0;
+  const era = Math.floor((y >= 0 ? y : y - 399) / 400);
+  const yoe = y - era * 400;
+  const mp = (mo + 9) % 12;
+  const doy = Math.floor((153 * mp + 2) / 5) + d - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+
+function addDaysYmd(ymd: string, delta: number): string {
+  const serial = daySerial(ymd);
+  if (serial === null) return "";
+  // Civil-from-serial inverse, arithmetic only. This deliberately avoids Date.UTC
+  // and host timezone parsing for event dates.
+  const z = serial + 719468 + delta;
+  const era = Math.floor((z >= 0 ? z : z - 146096) / 146097);
+  const doe = z - era * 146097;
+  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  let y = yoe + era * 400;
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const mo = mp + (mp < 10 ? 3 : -9);
+  y += mo <= 2 ? 1 : 0;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${String(y).padStart(4, "0")}-${pad(mo)}-${pad(d)}`;
+}
+
+function fnv1a32(input: string, seed: number): string {
+  let h = seed >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+function fingerprintText(input: string): string {
+  return `${fnv1a32(input, 0x811c9dc5)}${fnv1a32(input, 0x01000193)}`;
+}
+
+function sortedUniqueNumbers(values: unknown, max: number): number[] {
+  if (!Array.isArray(values)) return [];
+  return [...new Set(values.map(Number))].filter((n) => Number.isInteger(n) && n >= 0 && n <= max).sort((a, b) => a - b);
+}
+
+/** Canonical config ordering — semantically irrelevant client array ordering
+    must not change fingerprints or deterministic output. Photographer tie-break
+    order still comes from the event roster, not from this sorted config. */
+export function canonicalRotationConfig(config: RotationConfig): RotationConfig {
+  return {
+    scope: (config.scope || [])
+      .map((d) => ({
+        date: String(d.date || ""),
+        shifts: sortedUniqueNumbers(d.shifts, MAX_SHIFT_INDEX),
+        shiftCount: d.shiftCount === undefined ? undefined : Number(d.shiftCount),
+        createShifts: d.createShifts === undefined ? undefined : sortedUniqueNumbers(d.createShifts, MAX_SHIFT_INDEX),
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date)),
+    photographers: (config.photographers || [])
+      .map((p) => ({
+        tag: cleanTag(p.tag),
+        eligible: !!p.eligible,
+        unavailable: [...new Set((p.unavailable || []).map(String))].sort(),
+        allowedStations: p.allowedStations === null ? null : sortedUniqueNumbers(p.allowedStations, 99),
+      }))
+      .sort((a, b) => a.tag.localeCompare(b.tag)),
+    stations: (config.stations || [])
+      .map((s) => ({ stationIndex: Number(s.stationIndex), required: !!s.required, slots: Number(s.slots) }))
+      .sort((a, b) => a.stationIndex - b.stationIndex),
+    stationUnits: config.stationUnits === undefined ? undefined : (config.stationUnits || [])
+      .map((s) => ({
+        date: String(s.date || ""),
+        shift: Number(s.shift),
+        stationIndex: Number(s.stationIndex),
+        slots: Number(s.slots),
+      }))
+      .sort((a, b) => cellKey(a.date, a.shift, a.stationIndex).localeCompare(cellKey(b.date, b.shift, b.stationIndex))),
+    jumpers: config.jumpers === undefined ? undefined : (config.jumpers || [])
+      .map((j) => ({
+        date: String(j.date || ""),
+        photographers: [...new Set((j.photographers || []).map(cleanTag).filter(Boolean))].sort(),
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date)),
+    locks: (config.locks || [])
+      .map((l) => ({
+        date: String(l.date || ""),
+        shift: Number(l.shift),
+        stationIndex: Number(l.stationIndex),
+        photographers: (l.photographers || []).map(cleanTag).filter(Boolean),
+      }))
+      .sort((a, b) => cellKey(a.date, a.shift, a.stationIndex).localeCompare(cellKey(b.date, b.shift, b.stationIndex))),
+    options: {
+      avoidConsecutiveDays: !!config.options?.avoidConsecutiveDays,
+      avoidSameDayRepeats: !!config.options?.avoidSameDayRepeats,
+      avoidSeparateRepeats: !!config.options?.avoidSeparateRepeats,
+      balanceWorkload: !!config.options?.balanceWorkload,
+      preferEquipmentFit: !!config.options?.preferEquipmentFit,
+      preserveExisting: !!config.options?.preserveExisting,
+    },
+  };
+}
+
+function problem(code: string, message: string, extra: Partial<RotationProblem> = {}): RotationProblem {
+  return { code, message, ...extra };
+}
+
+interface Prepared {
+  stations: string[];
+  shootingIndexes: number[];
+  range: string[];
+  days: HyroxDayPlan[];
+  dayByDate: Map<string, HyroxDayPlan>;
+  roster: Photographer[];
+  rosterIndex: Map<string, number>;
+  rosterName: Map<string, string>;
+  photoCfg: Map<string, RotationPhotographerConfig>;
+  stationCfg: Map<number, RotationStationConfig>;
+  stationUnitCfg: Map<string, RotationStationUnitConfig>;
+  slotsFor: (date: string, shift: number, stationIndex: number) => number;
+  jumperByDate: Map<string, Set<string>>;
+  createdShifts: { date: string; shift: number }[];
+  locks: Map<string, RotationLock>;
+  scopeUnits: { date: string; shift: number }[];
+  scopeUnitSet: Set<string>;
+  scopeCellSet: Set<string>;
+  config: RotationConfig;
+  problems: RotationProblem[];
+}
+
+function conceptualStationIndex(stations: string[], rowStation: string): number {
+  return stations.indexOf(normalizeHyroxStation(rowStation));
+}
+
+function stationPlanAt(shift: HyroxStationPlan[], stations: string[], stationIndex: number): HyroxStationPlan | undefined {
+  const wanted = stations[stationIndex];
+  return shift.find((row) => conceptualStationIndex(stations, row.station) === stationIndex || normalizeHyroxStation(row.station) === wanted);
+}
+
+function prepareRotation(event: RotationEvent, rawConfig: RotationConfig): Prepared {
+  const config = canonicalRotationConfig(rawConfig);
+  const problems: RotationProblem[] = [];
+  const stations = hyroxStationsForType(event.type);
+  const shootingIndexes = stations
+    .map((station, index) => ({ station, index }))
+    .filter(({ station }) => !isExternalHyroxStation(station))
+    .map(({ index }) => index);
+  const range = dateRangeYmd((event.date || "").slice(0, 10), (event.endDate || "").slice(0, 10), MAX_EVENT_DAYS);
+
+  if (!/hyrox/i.test(event.type || "")) {
+    problems.push(problem("not-hyrox", "Rotation generation is available only for HYROX events."));
+  }
+  if (!range.length) {
+    problems.push(problem("missing-event-dates", "The event needs a valid civil start date before rotations can be generated."));
+  }
+  if ((event.photographers || []).length > MAX_ROSTER) {
+    problems.push(problem("roster-too-large", `The roster exceeds the ${MAX_ROSTER}-photographer safety bound.`));
+  }
+
+  // Canonicalize exactly like the editor does, while keeping every non-tactic
+  // day field untouched. Missing in-range days are local skeletons so a first
+  // generation can create them through the normal scoped writer.
+  const dayByDate = new Map<string, HyroxDayPlan>();
+  const existingDates = new Set<string>();
+  for (const raw of event.hyrox || []) {
+    const date = String(raw?.date || "");
+    if (existingDates.has(date)) {
+      problems.push(problem("duplicate-event-day", `The event already contains duplicate HYROX day ${date}; resolve that data conflict before generation.`, { date }));
+    }
+    existingDates.add(date);
+  }
+  for (const date of range) {
+    const raw = (event.hyrox || []).find((d) => String(d?.date || "") === date);
+    const normalized = {
+      ...(raw || {}),
+      date,
+      callTime: raw?.callTime || "",
+      note: raw?.note,
+      published: !!raw?.published,
+      tactic: normalizeHyroxTactic(raw?.tactic || defaultHyroxTactic(stations), stations),
+    } as HyroxDayPlan;
+    dayByDate.set(date, withTacticScopeMeta(event.id, "hyrox-day", date, normalized));
+  }
+  const days = range.map((date) => dayByDate.get(date)!);
+
+  // Scope validation. Existing shift rows are selectable as before; missing
+  // rows are valid only when the TL explicitly expands the day's contiguous
+  // shift count. Creation is still preview-only here — the blank template rows
+  // are materialized in the generated result and persisted only by Apply.
+  const scopeUnits: { date: string; shift: number }[] = [];
+  const scopeUnitSet = new Set<string>();
+  const seenScopeDays = new Set<string>();
+  const createdShifts: { date: string; shift: number }[] = [];
+  for (const d of config.scope) {
+    if (!range.includes(d.date)) {
+      problems.push(problem("scope-date-outside-event", `Selected date ${d.date || "(empty)"} is outside the event date range.`, { date: d.date }));
+      continue;
+    }
+    if (seenScopeDays.has(d.date)) {
+      problems.push(problem("duplicate-scope-day", `Date ${d.date} is selected more than once.`, { date: d.date }));
+      continue;
+    }
+    seenScopeDays.add(d.date);
+    if (!d.shifts.length) {
+      problems.push(problem("empty-shift-scope", `Select at least one shift for ${d.date}.`, { date: d.date }));
+      continue;
+    }
+    const day = dayByDate.get(d.date)!;
+    const existingCount = day.tactic.shifts.length;
+    const explicitCreates = d.createShifts;
+    let desiredCount = d.shiftCount === undefined
+      ? (explicitCreates?.length ? Math.max(...explicitCreates) + 1 : existingCount)
+      : d.shiftCount;
+    if (!Number.isInteger(desiredCount) || desiredCount < 1 || desiredCount > MAX_SHIFT_INDEX + 1) {
+      problems.push(problem("invalid-shift-count", `Shift count for ${d.date} must be between 1 and ${MAX_SHIFT_INDEX + 1}.`, { date: d.date }));
+      continue;
+    }
+    if (desiredCount < existingCount) {
+      problems.push(problem("shift-count-removes-existing", `Shift count ${desiredCount} on ${d.date} would remove ${existingCount - desiredCount} existing shift row${existingCount - desiredCount === 1 ? "" : "s"}; generation never deletes shift content.`, { date: d.date }));
+      continue;
+    }
+    const expectedCreates = Array.from({ length: desiredCount - existingCount }, (_, i) => existingCount + i);
+    const creates = explicitCreates === undefined ? expectedCreates : explicitCreates;
+    if (canon(creates) !== canon(expectedCreates)) {
+      problems.push(problem("invalid-shift-creation", `Missing shifts on ${d.date} must be created contiguously after the existing ${existingCount} row${existingCount === 1 ? "" : "s"}; arbitrary shift indexes cannot be inserted.`, { date: d.date }));
+      continue;
+    }
+    desiredCount = Math.max(desiredCount, existingCount);
+    for (const shift of creates) createdShifts.push({ date: d.date, shift });
+    for (const shift of d.shifts) {
+      if (!Number.isInteger(shift) || shift < 0 || shift >= desiredCount) {
+        problems.push(problem("shift-not-present", `Shift ${shift + 1} does not exist on ${d.date} and is not part of the explicit shift-creation configuration.`, { date: d.date, shift }));
+        continue;
+      }
+      const key = unitKey(d.date, shift);
+      if (!scopeUnitSet.has(key)) {
+        scopeUnitSet.add(key);
+        scopeUnits.push({ date: d.date, shift });
+      }
+    }
+  }
+  scopeUnits.sort((a, b) => a.date.localeCompare(b.date) || a.shift - b.shift);
+  if (!scopeUnits.length && !problems.some((p) => p.code.startsWith("scope") || p.code === "empty-shift-scope")) {
+    problems.push(problem("empty-scope", "Select at least one event day and shift."));
+  }
+  if (scopeUnits.length > MAX_SCOPE_UNITS) {
+    problems.push(problem("scope-too-large", `Rotation generation is bounded to ${MAX_SCOPE_UNITS} day/shift units per preview; split a larger plan into smaller batches.`));
+  }
+  const scopeCellSet = new Set<string>();
+  for (const unit of scopeUnits) {
+    for (const stationIndex of shootingIndexes) scopeCellSet.add(cellKey(unit.date, unit.shift, stationIndex));
+  }
+
+  // Roster identity and explicit per-generation configuration. Every current
+  // roster member must be represented; a roster edit therefore invalidates the
+  // preview instead of silently changing the meaning of the plan.
+  const roster = event.photographers || [];
+  const rosterIndex = new Map<string, number>();
+  const rosterName = new Map<string, string>();
+  for (const [index, p] of roster.entries()) {
+    const tag = cleanTag(p?.acronym || p?.name);
+    if (!tag) {
+      problems.push(problem("roster-member-unidentified", `Roster member ${p?.name || index + 1} has no acronym or name and cannot be assigned safely.`));
+      continue;
+    }
+    if (rosterIndex.has(tag)) {
+      problems.push(problem("duplicate-roster-tag", `Roster identifier ${tag} is duplicated; assignments would be ambiguous.`, { subject: tag }));
+    } else {
+      rosterIndex.set(tag, index);
+      rosterName.set(tag, p?.name || tag);
+    }
+  }
+  const photoCfg = new Map<string, RotationPhotographerConfig>();
+  const seenCfg = new Set<string>();
+  for (const cfg of config.photographers) {
+    if (!cfg.tag || seenCfg.has(cfg.tag)) {
+      problems.push(problem("duplicate-photographer-config", `Photographer configuration for ${cfg.tag || "(empty)"} is missing or duplicated.`, { subject: cfg.tag }));
+      continue;
+    }
+    seenCfg.add(cfg.tag);
+    if (!rosterIndex.has(cfg.tag)) {
+      problems.push(problem("unknown-photographer-config", `${cfg.tag} is not in the current event roster.`, { subject: cfg.tag }));
+      continue;
+    }
+    for (const key of cfg.unavailable) {
+      if (!scopeUnitSet.has(key)) {
+        problems.push(problem("unknown-availability-unit", `${cfg.tag} has an availability restriction for a day/shift outside the selected scope.`, { subject: cfg.tag }));
+      }
+    }
+    if (cfg.allowedStations !== null) {
+      for (const index of cfg.allowedStations) {
+        if (!shootingIndexes.includes(index)) {
+          problems.push(problem("unknown-qualification-station", `${cfg.tag} has a qualification restriction for a station that is not a primary shooting station in this template.`, { subject: cfg.tag, stationIndex: index }));
+        }
+      }
+    }
+    photoCfg.set(cfg.tag, cfg);
+  }
+  for (const tag of rosterIndex.keys()) {
+    if (!photoCfg.has(tag)) {
+      problems.push(problem("missing-photographer-config", `The generation configuration does not say whether roster member ${tag} is eligible.`, { subject: tag }));
+    }
+  }
+  if (![...photoCfg.values()].some((p) => p.eligible)) {
+    problems.push(problem("no-eligible-photographers", "No eligible photographers are selected, so no station coverage can be generated."));
+  }
+
+  // Template-specific station requirements. Every non-external station in the
+  // active template must have an explicit coverage/slot decision.
+  const stationCfg = new Map<number, RotationStationConfig>();
+  for (const cfg of config.stations) {
+    if (!shootingIndexes.includes(cfg.stationIndex)) {
+      problems.push(problem("unknown-station-config", `Station index ${cfg.stationIndex} is not a primary shooting station in this event template.`, { stationIndex: cfg.stationIndex }));
+      continue;
+    }
+    if (stationCfg.has(cfg.stationIndex)) {
+      problems.push(problem("duplicate-station-config", `Station ${stations[cfg.stationIndex]} is configured more than once.`, { stationIndex: cfg.stationIndex }));
+      continue;
+    }
+    if (!Number.isInteger(cfg.slots) || cfg.slots < 0 || cfg.slots > MAX_SLOTS_PER_CELL) {
+      problems.push(problem("invalid-station-slots", `Station ${stations[cfg.stationIndex]} must have a slot count from 0 to ${MAX_SLOTS_PER_CELL}.`, { stationIndex: cfg.stationIndex }));
+      continue;
+    }
+    if (cfg.required && cfg.slots < 1) {
+      problems.push(problem("required-station-without-slot", `${stations[cfg.stationIndex]} is marked required but has zero configured slots.`, { stationIndex: cfg.stationIndex }));
+      continue;
+    }
+    stationCfg.set(cfg.stationIndex, cfg);
+  }
+  for (const index of shootingIndexes) {
+    if (!stationCfg.has(index)) {
+      problems.push(problem("missing-station-config", `No coverage decision was configured for ${stations[index]}.`, { stationIndex: index }));
+    }
+  }
+  const stationUnitCfg = new Map<string, RotationStationUnitConfig>();
+  for (const override of config.stationUnits || []) {
+    const key = cellKey(override.date, override.shift, override.stationIndex);
+    if (!scopeUnitSet.has(unitKey(override.date, override.shift))) {
+      problems.push(problem("station-override-outside-scope", `A station staffing override at ${override.date}, shift ${override.shift + 1} is outside the selected scope.`, { date: override.date, shift: override.shift, stationIndex: override.stationIndex }));
+      continue;
+    }
+    if (!shootingIndexes.includes(override.stationIndex)) {
+      problems.push(problem("unknown-station-override", `Station index ${override.stationIndex} is not a primary shooting station in this event template.`, { date: override.date, shift: override.shift, stationIndex: override.stationIndex }));
+      continue;
+    }
+    if (stationUnitCfg.has(key)) {
+      problems.push(problem("duplicate-station-override", `Station ${stations[override.stationIndex]} has more than one staffing override on ${override.date}, shift ${override.shift + 1}.`, { date: override.date, shift: override.shift, stationIndex: override.stationIndex }));
+      continue;
+    }
+    if (!Number.isInteger(override.slots) || override.slots < 0 || override.slots > MAX_SLOTS_PER_CELL) {
+      problems.push(problem("invalid-station-override-slots", `Station ${stations[override.stationIndex]} must have a slot count from 0 to ${MAX_SLOTS_PER_CELL} on ${override.date}, shift ${override.shift + 1}.`, { date: override.date, shift: override.shift, stationIndex: override.stationIndex }));
+      continue;
+    }
+    stationUnitCfg.set(key, override);
+  }
+  const slotsFor = (date: string, shift: number, stationIndex: number) =>
+    stationUnitCfg.get(cellKey(date, shift, stationIndex))?.slots ?? stationCfg.get(stationIndex)?.slots ?? 0;
+  const configuredSlots = scopeUnits.reduce((total, unit) =>
+    total + shootingIndexes.reduce((n, stationIndex) => n + slotsFor(unit.date, unit.shift, stationIndex), 0), 0);
+  if (configuredSlots > MAX_GENERATED_SLOTS) {
+    problems.push(problem("generation-too-large", `The selected scope asks for ${configuredSlots} generated slots; the deterministic preview is bounded to ${MAX_GENERATED_SLOTS}. Reduce the scope or slot counts and apply smaller batches.`));
+  }
+
+  // Daily jumper pools are explicit TL facts. When the client omits the optional
+  // jumper collection entirely, persisted pools remain authoritative; when a
+  // date is listed, that list replaces the persisted pool for this preview/apply.
+  const jumperByDate = new Map<string, Set<string>>();
+  for (const day of days) {
+    const existing = [...new Set((Array.isArray(day.jumpers) ? day.jumpers : []).map(cleanTag).filter(Boolean))];
+    if (existing.length) jumperByDate.set(day.date, new Set(existing));
+  }
+  if (config.jumpers !== undefined) {
+    const seenJumperDays = new Set<string>();
+    for (const entry of config.jumpers) {
+      if (!range.includes(entry.date)) {
+        problems.push(problem("jumper-date-outside-event", `The jumper pool date ${entry.date || "(empty)"} is outside the event date range.`, { date: entry.date }));
+        continue;
+      }
+      if (seenJumperDays.has(entry.date)) {
+        problems.push(problem("duplicate-jumper-day", `The jumper pool for ${entry.date} is configured more than once.`, { date: entry.date }));
+        continue;
+      }
+      seenJumperDays.add(entry.date);
+      const next = new Set<string>();
+      for (const tag of entry.photographers) {
+        if (!rosterIndex.has(tag)) {
+          problems.push(problem("unknown-jumper", `${tag} is configured as a jumper but is not in the current event roster.`, { date: entry.date, subject: tag }));
+          continue;
+        }
+        next.add(tag);
+      }
+      if (next.size) jumperByDate.set(entry.date, next);
+      else jumperByDate.delete(entry.date);
+    }
+  }
+
+  // Locks are exact cell contents. They may originate from a current manual
+  // assignment or from a prior generated preview the TL deliberately pinned.
+  const locks = new Map<string, RotationLock>();
+  for (const lock of config.locks) {
+    const key = cellKey(lock.date, lock.shift, lock.stationIndex);
+    const unit = unitKey(lock.date, lock.shift);
+    if (!scopeUnitSet.has(unit)) {
+      problems.push(problem("lock-outside-scope", `A locked assignment at ${lock.date}, shift ${lock.shift + 1} is outside the selected scope.`, { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex }));
+      continue;
+    }
+    if (!shootingIndexes.includes(lock.stationIndex)) {
+      problems.push(problem("lock-nonprimary-station", "LS/external stations are preserved rather than generated and cannot be locked in the rotation generator.", { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex }));
+      continue;
+    }
+    if (locks.has(key)) {
+      problems.push(problem("duplicate-lock", "The same assignment cell is locked more than once.", { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex }));
+      continue;
+    }
+    const unique = new Set<string>();
+    for (const tag of lock.photographers) {
+      if (!rosterIndex.has(tag)) {
+        problems.push(problem("locked-unknown-photographer", `${tag} is locked but is not in the current roster.`, { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex, subject: tag }));
+      }
+      if (unique.has(tag)) {
+        problems.push(problem("duplicate-lock-photographer", `${tag} is locked twice in one station cell.`, { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex, subject: tag }));
+      }
+      unique.add(tag);
+    }
+    if (lock.photographers.length > MAX_SLOTS_PER_CELL) {
+      problems.push(problem("too-many-locked-photographers", `A locked cell contains more than ${MAX_SLOTS_PER_CELL} photographers.`, { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex }));
+    }
+    locks.set(key, { ...lock, photographers: [...unique] });
+  }
+
+  // Hard per-lock eligibility / availability / qualification / simultaneity.
+  for (const lock of locks.values()) {
+    const byPhotographer = new Map<string, string[]>();
+    for (const tag of lock.photographers) {
+      const cfg = photoCfg.get(tag);
+      const where = `${stations[lock.stationIndex]} on ${lock.date}, shift ${lock.shift + 1}`;
+      if (!cfg?.eligible) {
+        problems.push(problem("locked-ineligible", `${tag} is locked to ${where} but is not eligible for generation.`, { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex, subject: tag }));
+      }
+      if (cfg?.unavailable.includes(unitKey(lock.date, lock.shift))) {
+        problems.push(problem("locked-unavailable", `${tag} is locked to ${where} but is explicitly unavailable in that shift.`, { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex, subject: tag }));
+      }
+      if (jumperByDate.get(lock.date)?.has(tag)) {
+        problems.push(problem("locked-jumper-conflict", `${tag} is locked to ${where} but is in the confirmed jumper pool for ${lock.date}. Unlock the cell or remove the jumper selection; the generator never silently removes a lock.`, { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex, subject: tag }));
+      }
+      if (cfg?.allowedStations !== null && cfg && !cfg.allowedStations.includes(lock.stationIndex)) {
+        problems.push(problem("locked-unqualified", `${tag} is locked to ${where} but the explicit qualification restriction does not include that station.`, { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex, subject: tag }));
+      }
+    }
+    for (const other of locks.values()) {
+      if (other.date !== lock.date || other.shift !== lock.shift || other === lock) continue;
+      for (const tag of other.photographers) {
+        if (!lock.photographers.includes(tag)) continue;
+        byPhotographer.set(tag, [stations[lock.stationIndex], stations[other.stationIndex]]);
+      }
+    }
+    for (const [tag, pair] of byPhotographer) {
+      problems.push(problem("locked-simultaneous-conflict", `${tag} is locked to both ${pair[0]} and ${pair[1]} in the same shift; one photographer cannot hold two simultaneous primary stations.`, { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex, subject: tag }));
+    }
+    const required = stationCfg.get(lock.stationIndex)?.required;
+    if (required && lock.photographers.length === 0) {
+      problems.push(problem("locked-required-empty", `${stations[lock.stationIndex]} is required on ${lock.date}, shift ${lock.shift + 1}, but the cell is locked empty. Unlock it or change coverage.`, { date: lock.date, shift: lock.shift, stationIndex: lock.stationIndex }));
+    }
+  }
+
+  return {
+    stations,
+    shootingIndexes,
+    range,
+    days,
+    dayByDate,
+    roster,
+    rosterIndex,
+    rosterName,
+    photoCfg,
+    stationCfg,
+    stationUnitCfg,
+    slotsFor,
+    jumperByDate,
+    createdShifts,
+    locks,
+    scopeUnits,
+    scopeUnitSet,
+    scopeCellSet,
+    config,
+    problems,
+  };
+}
+
+interface FlowEdge {
+  to: number;
+  rev: number;
+  cap: number;
+  cost: number;
+}
+
+function addFlowEdge(graph: FlowEdge[][], from: number, to: number, cap: number, cost: number): number {
+  const forward: FlowEdge = { to, rev: graph[to].length, cap, cost };
+  const backward: FlowEdge = { to: from, rev: graph[from].length, cap: 0, cost: -cost };
+  const index = graph[from].length;
+  graph[from].push(forward);
+  graph[to].push(backward);
+  return index;
+}
+
+interface FlowAssignment {
+  ok: boolean;
+  byStation: Map<number, string[]>;
+}
+
+/** Deterministic unit-capacity min-cost flow. Nodes and adjacency insertion
+    order are fixed by sorted event/config input; no random tie-breaks exist. */
+function assignShiftByFlow(
+  demands: { stationIndex: number; slots: number }[],
+  candidates: Map<number, { tag: string; cost: number }[]>,
+  photographerOrder: string[],
+  requiredFlow: number
+): FlowAssignment {
+  const stationNodes = demands.map((_, i) => 1 + i);
+  const photoBase = 1 + demands.length;
+  const sink = photoBase + photographerOrder.length;
+  const graph: FlowEdge[][] = Array.from({ length: sink + 1 }, () => []);
+  const source = 0;
+  const edgeMeta: { stationIndex: number; node: number; edge: number; tag: string }[] = [];
+
+  demands.forEach((demand, i) => {
+    addFlowEdge(graph, source, stationNodes[i], demand.slots, 0);
+    for (const candidate of candidates.get(demand.stationIndex) || []) {
+      const pIndex = photographerOrder.indexOf(candidate.tag);
+      if (pIndex < 0) continue;
+      const edge = addFlowEdge(graph, stationNodes[i], photoBase + pIndex, 1, candidate.cost);
+      edgeMeta.push({ stationIndex: demand.stationIndex, node: stationNodes[i], edge, tag: candidate.tag });
+    }
+  });
+  photographerOrder.forEach((_, i) => addFlowEdge(graph, photoBase + i, sink, 1, 0));
+
+  let flow = 0;
+  while (flow < requiredFlow) {
+    const n = graph.length;
+    const dist = Array<number>(n).fill(Number.POSITIVE_INFINITY);
+    const prevNode = Array<number>(n).fill(-1);
+    const prevEdge = Array<number>(n).fill(-1);
+    dist[source] = 0;
+    // Fixed-order Bellman-Ford. Negative preference costs are legitimate, and
+    // residual backward edges can create cycles; a queueing SPFA implementation
+    // can be sensitive to those cycles. Fixed passes are deterministic and
+    // bounded while still finding a minimum-cost augmenting path in this small
+    // unit-capacity network.
+    for (let pass = 0; pass < n - 1; pass++) {
+      let updated = false;
+      for (let u = 0; u < n; u++) {
+        if (!Number.isFinite(dist[u])) continue;
+        for (let ei = 0; ei < graph[u].length; ei++) {
+          const edge = graph[u][ei];
+          if (edge.cap <= 0) continue;
+          const next = dist[u] + edge.cost;
+          if (next < dist[edge.to]) {
+            dist[edge.to] = next;
+            prevNode[edge.to] = u;
+            prevEdge[edge.to] = ei;
+            updated = true;
+          }
+        }
+      }
+      if (!updated) break;
+    }
+    if (!Number.isFinite(dist[sink])) break;
+    let v = sink;
+    while (v !== source) {
+      const u = prevNode[v];
+      const ei = prevEdge[v];
+      if (u < 0 || ei < 0) break;
+      graph[u][ei].cap -= 1;
+      graph[v][graph[u][ei].rev].cap += 1;
+      v = u;
+    }
+    flow += 1;
+  }
+
+  const byStation = new Map<number, string[]>();
+  if (flow === requiredFlow) {
+    for (const meta of edgeMeta) {
+      if (graph[meta.node][meta.edge].cap === 0) {
+        const list = byStation.get(meta.stationIndex) || [];
+        list.push(meta.tag);
+        byStation.set(meta.stationIndex, list);
+      }
+    }
+  }
+  return { ok: flow === requiredFlow, byStation };
+}
+
+interface AssignmentFact {
+  tag: string;
+  stationIndex: number;
+  date: string;
+  shift: number;
+  generated: boolean;
+}
+
+function fitFor(photographer: Photographer | undefined, station: string): Fit {
+  if (!photographer) return "na";
+  const lenses = lensRanges(photographer.lenses);
+  if (!lenses.length) return "na";
+  return stationFit(station, lenses, hasFlash(photographer));
+}
+
+function emptySummary(): RotationSummary {
+  return {
+    selectedDays: 0,
+    selectedUnits: 0,
+    targetSlots: 0,
+    filledSlots: 0,
+    lockedCells: 0,
+    changedCells: 0,
+    unchangedCells: 0,
+    affectedPublishedDays: [],
+    createdShifts: [],
+    jumperChanges: [],
+    units: [],
+    workload: [],
+    soft: {
+      sameDayStationRepeats: 0,
+      consecutiveDayStationRepeats: 0,
+      separateDayStationRepeats: 0,
+      equipmentGreen: 0,
+      equipmentYellow: 0,
+      equipmentRed: 0,
+      equipmentUnknown: 0,
+    },
+  };
+}
+
+/** Generate a complete rotation plan or explain the hard constraints that make
+    it impossible. Soft preferences influence deterministic choices but never
+    invalidate an otherwise feasible plan. */
+export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationConfig): RotationGeneration {
+  const prepared = prepareRotation(event, rawConfig);
+  const problems = [...prepared.problems];
+  const cells: RotationCellResult[] = [];
+  const summary = emptySummary();
+  if (problems.length) {
+    return { ok: false, problems, cells, hyrox: [], changedDates: [], summary, resultFingerprint: "" };
+  }
+
+  const { config, stations, shootingIndexes, scopeUnits, scopeCellSet } = prepared;
+  const workingDays = prepared.days.map((day) => JSON.parse(JSON.stringify(day)) as HyroxDayPlan);
+  const workingByDate = new Map(workingDays.map((d) => [d.date, d]));
+  const generatedTagsByUnit = new Map<string, Map<number, string[]>>();
+
+  // Materialize explicitly configured shift rows from the fixed station template.
+  // Rows are appended only; existing shift content is never overwritten or reordered.
+  const createsByDate = new Map<string, number[]>();
+  for (const created of prepared.createdShifts) {
+    const list = createsByDate.get(created.date) || [];
+    list.push(created.shift);
+    createsByDate.set(created.date, list);
+  }
+  for (const [date, shiftsToCreate] of createsByDate) {
+    const day = workingByDate.get(date);
+    if (!day) continue;
+    for (const shiftIndex of shiftsToCreate.sort((a, b) => a - b)) {
+      while (day.tactic.shifts.length <= shiftIndex) {
+        day.tactic.shifts.push(stations.map(blankHyroxStation));
+      }
+    }
+  }
+
+  // Persist the confirmed jumper pool in the generated day documents. Empty pools
+  // are represented by absence so documents stay clean; removing a previously
+  // non-empty pool is still a real content change and therefore checkpointed.
+  for (const day of workingDays) {
+    const jumpers = [...(prepared.jumperByDate.get(day.date) || [])].sort();
+    if (jumpers.length) day.jumpers = jumpers;
+    else delete day.jumpers;
+  }
+
+  // Fixed assignment facts outside generated cells provide repetition and
+  // workload context. Assignments inside unlocked generated cells are being
+  // replaced, so they are continuity preferences only — not false history.
+  const facts: AssignmentFact[] = [];
+  const workload = new Map<string, number>();
+  const addFact = (fact: AssignmentFact) => {
+    facts.push(fact);
+    workload.set(fact.tag, (workload.get(fact.tag) || 0) + 1);
+  };
+  for (const day of workingDays) {
+    day.tactic.shifts.forEach((shift, shiftIndex) => {
+      shift.forEach((stationPlan) => {
+        const stationIndex = conceptualStationIndex(stations, stationPlan.station);
+        if (!shootingIndexes.includes(stationIndex)) return;
+        const key = cellKey(day.date, shiftIndex, stationIndex);
+        const inScopeCell = scopeCellSet.has(key);
+        const lock = prepared.locks.get(key);
+        if (!inScopeCell) {
+          for (const tag of stationPlan.photographers || []) {
+            if (prepared.rosterIndex.has(tag)) addFact({ tag, stationIndex, date: day.date, shift: shiftIndex, generated: false });
+          }
+        } else if (lock) {
+          for (const tag of lock.photographers) addFact({ tag, stationIndex, date: day.date, shift: shiftIndex, generated: false });
+        }
+      });
+    });
+  }
+
+  // Precheck every selected unit so failures identify concrete hard constraints
+  // rather than surfacing as an unexplained search failure.
+  for (const unit of scopeUnits) {
+    const fixedUsed = new Set<string>();
+    for (const stationIndex of shootingIndexes) {
+      const lock = prepared.locks.get(cellKey(unit.date, unit.shift, stationIndex));
+      for (const tag of lock?.photographers || []) fixedUsed.add(tag);
+    }
+    const available = [...prepared.rosterIndex.keys()].filter((tag) => {
+      if (fixedUsed.has(tag)) return true; // already validated as locked; capacity still counts once
+      const cfg = prepared.photoCfg.get(tag);
+      return !!cfg?.eligible && !cfg.unavailable.includes(unitKey(unit.date, unit.shift)) && !prepared.jumperByDate.get(unit.date)?.has(tag);
+    });
+    let demand = 0;
+    for (const stationIndex of shootingIndexes) {
+      const key = cellKey(unit.date, unit.shift, stationIndex);
+      const lock = prepared.locks.get(key);
+      const stationConfig = prepared.stationCfg.get(stationIndex)!;
+      const target = lock ? lock.photographers.length : prepared.slotsFor(unit.date, unit.shift, stationIndex);
+      if (stationConfig.required && target < 1) {
+        problems.push(problem("required-coverage-impossible", `${stations[stationIndex]} requires coverage on ${unit.date}, shift ${unit.shift + 1}, but its target is zero.`, { date: unit.date, shift: unit.shift, stationIndex }));
+      }
+      if (lock) continue; // exact locked cells need no generated slot
+      demand += target;
+      if (!target) continue;
+      const candidates = available.filter((tag) => {
+        if (fixedUsed.has(tag)) return false;
+        const cfg = prepared.photoCfg.get(tag)!;
+        return cfg.allowedStations === null || cfg.allowedStations.includes(stationIndex);
+      });
+      if (!candidates.length) {
+        problems.push(problem("no-candidate-for-station", `No eligible, available and explicitly qualified photographer can cover ${stations[stationIndex]} on ${unit.date}, shift ${unit.shift + 1}.`, { date: unit.date, shift: unit.shift, stationIndex }));
+      } else if (candidates.length < target) {
+        problems.push(problem("insufficient-station-candidates", `${stations[stationIndex]} needs ${target} simultaneous photographer${target === 1 ? "" : "s"} on ${unit.date}, shift ${unit.shift + 1}, but only ${candidates.length} candidate${candidates.length === 1 ? "" : "s"} satisfy the hard constraints.`, { date: unit.date, shift: unit.shift, stationIndex }));
+      }
+    }
+    const distinctFree = available.filter((tag) => !fixedUsed.has(tag)).length;
+    if (demand > distinctFree) {
+      problems.push(problem("insufficient-photographers", `${unit.date}, shift ${unit.shift + 1} needs ${demand} simultaneous primary assignments but only ${distinctFree} distinct photographers satisfy eligibility and availability.`, { date: unit.date, shift: unit.shift }));
+    }
+  }
+  if (problems.length) {
+    return { ok: false, problems, cells, hyrox: [], changedDates: [], summary, resultFingerprint: "" };
+  }
+
+  const fits = new Map<string, Fit>();
+  const fitForTag = (tag: string, stationIndex: number) => {
+    const key = `${tag}|${stationIndex}`;
+    if (!fits.has(key)) {
+      const p = prepared.roster[prepared.rosterIndex.get(tag) || 0];
+      fits.set(key, fitFor(p, stations[stationIndex]));
+    }
+    return fits.get(key)!;
+  };
+
+  for (const unit of scopeUnits) {
+    const day = workingByDate.get(unit.date)!;
+    const shift = day.tactic.shifts[unit.shift];
+    const fixedUsed = new Set<string>();
+    const demands: { stationIndex: number; slots: number }[] = [];
+    const beforeByStation = new Map<number, string[]>();
+
+    for (const stationIndex of shootingIndexes) {
+      const key = cellKey(unit.date, unit.shift, stationIndex);
+      const stationPlan = stationPlanAt(shift, stations, stationIndex);
+      const before = [...(stationPlan?.photographers || [])];
+      beforeByStation.set(stationIndex, before);
+      const lock = prepared.locks.get(key);
+      if (lock) for (const tag of lock.photographers) fixedUsed.add(tag);
+    }
+
+    for (const stationIndex of shootingIndexes) {
+      const key = cellKey(unit.date, unit.shift, stationIndex);
+      if (prepared.locks.has(key)) continue;
+      const target = prepared.slotsFor(unit.date, unit.shift, stationIndex);
+      if (target > 0) demands.push({ stationIndex, slots: target });
+    }
+
+    const photographerOrder = [...prepared.rosterIndex.keys()].sort((a, b) =>
+      (prepared.rosterIndex.get(a) || 0) - (prepared.rosterIndex.get(b) || 0)
+    );
+    const candidates = new Map<number, { tag: string; cost: number }[]>();
+    const prevDate = addDaysYmd(unit.date, -1);
+    const nextDate = addDaysYmd(unit.date, 1);
+
+    for (const demand of demands) {
+      const list: { tag: string; cost: number }[] = [];
+      for (const tag of photographerOrder) {
+        if (fixedUsed.has(tag)) continue;
+        const cfg = prepared.photoCfg.get(tag)!;
+        if (!cfg.eligible || cfg.unavailable.includes(unitKey(unit.date, unit.shift))) continue;
+        if (prepared.jumperByDate.get(unit.date)?.has(tag)) continue;
+        if (cfg.allowedStations !== null && !cfg.allowedStations.includes(demand.stationIndex)) continue;
+
+        let cost = prepared.rosterIndex.get(tag) || 0; // stable roster-order tie-break only
+        if (config.options.balanceWorkload) {
+          const count = workload.get(tag) || 0;
+          cost += count * 1200 + count * count * 80;
+        }
+        const relevantFacts = facts.filter((f) => f.tag === tag && f.stationIndex === demand.stationIndex);
+        if (config.options.avoidSameDayRepeats && relevantFacts.some((f) => f.date === unit.date && f.shift !== unit.shift)) cost += 900;
+        if (config.options.avoidConsecutiveDays && relevantFacts.some((f) => f.date === prevDate || f.date === nextDate)) cost += 700;
+        if (config.options.avoidSeparateRepeats) {
+          const separate = relevantFacts.filter((f) => f.date !== prevDate && f.date !== nextDate && f.date !== unit.date).length;
+          cost += separate * 180;
+        }
+        if (config.options.preferEquipmentFit) {
+          const fit = fitForTag(tag, demand.stationIndex);
+          if (fit === "red") cost += 350;
+          else if (fit === "yellow") cost += 75;
+          else if (fit === "green") cost -= 30;
+          // unknown equipment is neutral: absence of data is never evidence of a mismatch
+        }
+        if (config.options.preserveExisting && (beforeByStation.get(demand.stationIndex) || []).includes(tag)) cost -= 100;
+        list.push({ tag, cost });
+      }
+      candidates.set(demand.stationIndex, list);
+    }
+
+    const requiredFlow = demands.reduce((n, d) => n + d.slots, 0);
+    const assigned = assignShiftByFlow(demands, candidates, photographerOrder, requiredFlow);
+    if (!assigned.ok) {
+      problems.push(problem(
+        "simultaneous-assignment-impossible",
+        `No simultaneous assignment satisfies eligibility, availability, qualification and one-station-per-photographer constraints on ${unit.date}, shift ${unit.shift + 1}.`,
+        { date: unit.date, shift: unit.shift }
+      ));
+      continue;
+    }
+
+    const generatedForUnit = new Map<number, string[]>();
+    for (const stationIndex of shootingIndexes) {
+      const key = cellKey(unit.date, unit.shift, stationIndex);
+      const stationPlan = stationPlanAt(shift, stations, stationIndex) || blankHyroxStation(stations[stationIndex]);
+      const lock = prepared.locks.get(key);
+      const generated = (assigned.byStation.get(stationIndex) || []).sort((a, b) =>
+        (prepared.rosterIndex.get(a) || 0) - (prepared.rosterIndex.get(b) || 0)
+      );
+      const after = lock ? [...lock.photographers] : generated;
+      const before = beforeByStation.get(stationIndex) || [];
+      stationPlan.photographers = after;
+      const rowIndex = shift.indexOf(stationPlan);
+      if (rowIndex >= 0) shift[rowIndex] = stationPlan;
+      else shift.push(stationPlan);
+      generatedForUnit.set(stationIndex, after);
+
+      for (const tag of lock ? [] : after) {
+        addFact({ tag, stationIndex, date: unit.date, shift: unit.shift, generated: true });
+      }
+      const targetSlots = lock ? lock.photographers.length : prepared.slotsFor(unit.date, unit.shift, stationIndex);
+      cells.push({
+        date: unit.date,
+        shift: unit.shift,
+        stationIndex,
+        station: stations[stationIndex],
+        before,
+        after: [...after],
+        changed: !sameList(before, after),
+        locked: !!lock,
+        required: prepared.stationCfg.get(stationIndex)!.required,
+        targetSlots,
+      });
+    }
+    generatedTagsByUnit.set(unitKey(unit.date, unit.shift), generatedForUnit);
+  }
+
+  if (problems.length) {
+    return { ok: false, problems, cells: [], hyrox: [], changedDates: [], summary, resultFingerprint: "" };
+  }
+
+  // Post-generation hard validation. This is deliberately independent of the
+  // solver path so invalid output cannot be excused by a solver bookkeeping bug.
+  for (const unit of scopeUnits) {
+    const used = new Map<string, number>();
+    const shift = workingByDate.get(unit.date)!.tactic.shifts[unit.shift];
+    for (const stationIndex of shootingIndexes) {
+      const key = cellKey(unit.date, unit.shift, stationIndex);
+      const lock = prepared.locks.get(key);
+      const plan = stationPlanAt(shift, stations, stationIndex);
+      const actual = plan?.photographers || [];
+      const target = lock ? lock.photographers.length : prepared.slotsFor(unit.date, unit.shift, stationIndex);
+      if (actual.length !== target) {
+        problems.push(problem("validation-slot-count", `${stations[stationIndex]} has ${actual.length} photographer${actual.length === 1 ? "" : "s"} instead of the required ${target} on ${unit.date}, shift ${unit.shift + 1}.`, { date: unit.date, shift: unit.shift, stationIndex }));
+      }
+      if (lock && !sameList(actual, lock.photographers)) {
+        problems.push(problem("validation-lock-changed", `Locked assignment at ${stations[stationIndex]} would not remain unchanged.`, { date: unit.date, shift: unit.shift, stationIndex }));
+      }
+      for (const tag of actual) {
+        const cfg = prepared.photoCfg.get(tag);
+        if (!cfg?.eligible || cfg.unavailable.includes(unitKey(unit.date, unit.shift))) {
+          problems.push(problem("validation-hard-constraint", `${tag} violates an eligibility or availability hard constraint.`, { date: unit.date, shift: unit.shift, stationIndex, subject: tag }));
+        }
+        if (prepared.jumperByDate.get(unit.date)?.has(tag)) {
+          problems.push(problem("validation-jumper-primary", `${tag} is in the confirmed jumper pool and cannot hold a primary station on ${unit.date}.`, { date: unit.date, shift: unit.shift, stationIndex, subject: tag }));
+        }
+        if (cfg?.allowedStations !== null && cfg && !cfg.allowedStations.includes(stationIndex)) {
+          problems.push(problem("validation-qualification", `${tag} violates the explicit station qualification restriction.`, { date: unit.date, shift: unit.shift, stationIndex, subject: tag }));
+        }
+        const prior = used.get(tag);
+        if (prior !== undefined && prior !== stationIndex) {
+          problems.push(problem("validation-simultaneous", `${tag} is assigned to two primary stations in the same shift.`, { date: unit.date, shift: unit.shift, stationIndex, subject: tag }));
+        }
+        used.set(tag, stationIndex);
+      }
+    }
+  }
+  if (problems.length) {
+    return { ok: false, problems, cells: [], hyrox: [], changedDates: [], summary, resultFingerprint: "" };
+  }
+
+  // Workload and soft-preference summary over the final selected scope.
+  const primaryInScope = new Map<string, number>();
+  const generatedInScope = new Map<string, number>();
+  const supportInScope = new Map<string, number>();
+  const repeatFacts: AssignmentFact[] = [];
+  let targetSlots = 0;
+  let filledSlots = 0;
+  let lockedCells = 0;
+  let changedCells = 0;
+  let unchangedCells = 0;
+  const affectedPublished = new Set<string>();
+  const equipment = { green: 0, yellow: 0, red: 0, na: 0 };
+
+  for (const cell of cells) {
+    targetSlots += cell.targetSlots;
+    filledSlots += cell.after.length;
+    if (cell.locked) lockedCells++;
+    if (cell.changed) {
+      changedCells++;
+      if (workingByDate.get(cell.date)?.published) affectedPublished.add(cell.date);
+    } else unchangedCells++;
+    for (const tag of cell.after) {
+      primaryInScope.set(tag, (primaryInScope.get(tag) || 0) + 1);
+      repeatFacts.push({ tag, stationIndex: cell.stationIndex, date: cell.date, shift: cell.shift, generated: false });
+      const wasGenerated = !(cell.locked) && cell.after.includes(tag);
+      if (wasGenerated) generatedInScope.set(tag, (generatedInScope.get(tag) || 0) + 1);
+    }
+    if (!cell.locked) {
+      for (const tag of cell.after) {
+        const fit = fitForTag(tag, cell.stationIndex);
+        equipment[fit === "na" ? "na" : fit]++;
+      }
+    }
+  }
+
+  for (const unit of scopeUnits) {
+    const shift = workingByDate.get(unit.date)!.tactic.shifts[unit.shift];
+    for (const [stationIndex, stationPlan] of shift.entries()) {
+      const externalPrimary = isExternalHyroxStation(stationPlan.station) ? (stationPlan.photographers || []) : [];
+      const supportNames = new Set([...(stationPlan.ls || []), ...(stationPlan.cover || []), ...externalPrimary]);
+      for (const tag of supportNames) {
+        if (prepared.rosterIndex.has(tag)) supportInScope.set(tag, (supportInScope.get(tag) || 0) + 1);
+      }
+      void stationIndex;
+    }
+  }
+
+  const sameDayKey = new Map<string, Set<number>>();
+  const stationDates = new Map<string, Set<string>>();
+  for (const fact of repeatFacts) {
+    const dayKey = JSON.stringify([fact.tag, fact.stationIndex, fact.date]);
+    const shifts = sameDayKey.get(dayKey) || new Set<number>();
+    shifts.add(fact.shift);
+    sameDayKey.set(dayKey, shifts);
+    const dateKey = JSON.stringify([fact.tag, fact.stationIndex]);
+    const dates = stationDates.get(dateKey) || new Set<string>();
+    dates.add(fact.date);
+    stationDates.set(dateKey, dates);
+  }
+  let sameDayRepeats = 0;
+  for (const shifts of sameDayKey.values()) if (shifts.size > 1) sameDayRepeats += shifts.size - 1;
+  let consecutiveRepeats = 0;
+  let separateRepeats = 0;
+  for (const dates of stationDates.values()) {
+    const sorted = [...dates].sort();
+    for (let i = 1; i < sorted.length; i++) {
+      if (addDaysYmd(sorted[i - 1], 1) === sorted[i]) consecutiveRepeats++;
+      else separateRepeats++;
+    }
+  }
+
+  summary.selectedDays = new Set(scopeUnits.map((u) => u.date)).size;
+  summary.selectedUnits = scopeUnits.length;
+  summary.targetSlots = targetSlots;
+  summary.filledSlots = filledSlots;
+  summary.lockedCells = lockedCells;
+  summary.changedCells = changedCells;
+  summary.unchangedCells = unchangedCells;
+  summary.createdShifts = [...prepared.createdShifts].sort((a, b) => a.date.localeCompare(b.date) || a.shift - b.shift);
+  // Creating even an empty shift row changes the structure of a published tactic,
+  // so the review warning must not depend solely on changed photographer cells.
+  for (const created of summary.createdShifts) {
+    if (workingByDate.get(created.date)?.published) affectedPublished.add(created.date);
+  }
+  summary.affectedPublishedDays = [...affectedPublished].sort();
+  summary.jumperChanges = workingDays.flatMap((day) => {
+    const beforeRaw = prepared.dayByDate.get(day.date)?.jumpers;
+    const before = [...new Set((Array.isArray(beforeRaw) ? beforeRaw : []).map(cleanTag).filter(Boolean))].sort();
+    const after = [...new Set((Array.isArray(day.jumpers) ? day.jumpers : []).map(cleanTag).filter(Boolean))].sort();
+    return canon(before) === canon(after) ? [] : [{ date: day.date, before, after }];
+  });
+  summary.units = scopeUnits.map((unit) => {
+    const unitCells = cells.filter((cell) => cell.date === unit.date && cell.shift === unit.shift);
+    const eligiblePool = [...prepared.rosterIndex.keys()].filter((tag) => {
+      const cfg = prepared.photoCfg.get(tag);
+      return !!cfg?.eligible && !cfg.unavailable.includes(unitKey(unit.date, unit.shift)) && !prepared.jumperByDate.get(unit.date)?.has(tag);
+    }).length;
+    return {
+      date: unit.date,
+      shift: unit.shift,
+      targetSlots: unitCells.reduce((n, cell) => n + cell.targetSlots, 0),
+      eligiblePool,
+      jumpers: [...(prepared.jumperByDate.get(unit.date) || [])].sort(),
+      created: prepared.createdShifts.some((created) => created.date === unit.date && created.shift === unit.shift),
+    };
+  });
+  summary.soft.sameDayStationRepeats = sameDayRepeats;
+  summary.soft.consecutiveDayStationRepeats = consecutiveRepeats;
+  summary.soft.separateDayStationRepeats = separateRepeats;
+  summary.soft.equipmentGreen = equipment.green;
+  summary.soft.equipmentYellow = equipment.yellow;
+  summary.soft.equipmentRed = equipment.red;
+  summary.soft.equipmentUnknown = equipment.na;
+  summary.workload = [...prepared.rosterIndex.keys()]
+    .map((tag) => ({
+      tag,
+      name: prepared.rosterName.get(tag) || tag,
+      primary: primaryInScope.get(tag) || 0,
+      generated: generatedInScope.get(tag) || 0,
+      support: supportInScope.get(tag) || 0,
+    }))
+    .filter((row) => row.primary || row.generated || row.support || prepared.photoCfg.get(row.tag)?.eligible)
+    .sort((a, b) => a.tag.localeCompare(b.tag));
+
+  // Scope content comparison is authoritative for write selection: it captures
+  // assignment edits, explicitly created blank shift rows and jumper-pool-only
+  // changes alike, while unchanged normalized scopes remain untouched by the writer.
+  const changedDates = workingDays
+    .filter((day) => !hyroxDayContentEqual(prepared.dayByDate.get(day.date)!, day))
+    .map((day) => day.date)
+    .sort();
+  const resultFingerprint = fingerprintText(canon({
+    cells: cells.map((c) => ({
+      date: c.date,
+      shift: c.shift,
+      stationIndex: c.stationIndex,
+      after: c.after,
+    })),
+    createdShifts: summary.createdShifts,
+    jumpers: [...prepared.jumperByDate.entries()].map(([date, tags]) => [date, [...tags].sort()]).sort(),
+  }));
+
+  return {
+    ok: true,
+    problems: [],
+    cells,
+    hyrox: workingDays,
+    changedDates,
+    summary,
+    resultFingerprint,
+  };
+}
+
+/** Conservative preview/apply staleness basis. Any roster or HYROX content edit
+    changes it, including facts the generator does not alter; rejecting such a
+    preview is intentional because the protected writer is scope-CAS strict. */
+export function rotationBasisFingerprint(event: RotationEvent, config: RotationConfig): string {
+  const basis = {
+    type: event.type,
+    date: event.date,
+    endDate: event.endDate,
+    photographers: event.photographers || [],
+    hyrox: (event.hyrox || []).map((d) => stripTacticScopeMeta(d)),
+    config: canonicalRotationConfig(config),
+  };
+  return fingerprintText(canon(basis));
+}
+
+/** Compare content while ignoring SG-02 private write metadata. */
+export function hyroxDayContentEqual(a: HyroxDayPlan, b: HyroxDayPlan): boolean {
+  return canonScopeContent(a) === canonScopeContent(b);
+}
+
+export const rotationCellKey = cellKey;
+export const rotationUnitKey = unitKey;

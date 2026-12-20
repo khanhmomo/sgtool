@@ -1,0 +1,12 @@
+{
+  "suite": "two-workspace live collaboration (isolated localhost mongodb://127.0.0.1:60922/sgjumperbrowser)",
+  "results": [
+    "PASS jumper edit in workspace A appears in workspace B via live collaboration",
+    "PASS removal in workspace B appears in workspace A",
+    "PASS simultaneous edits to different days both survive without conflict"
+  ],
+  "notes": [
+    "PATCH instrumentation showed independent scope ids per day (hx_b5bc6b8cb6ab461e day1, hx_d5e1038967eca1e3 day2), both 200, both persisted",
+    "server integration test confirms simultaneous independent-day writes both win; same-scope writes produce exactly one winner plus one conflict"
+  ]
+}

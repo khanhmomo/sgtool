@@ -1,0 +1,62 @@
+PASS positively isolated fixture database reseeded — mongodb 127.0.0.1:60917 database sg07browser
+PASS owner sign-in — http://localhost:3107/dashboard
+PASS outdoor tactic renders
+PASS outdoor Issues button shows count 7 — Issues 7
+PASS outdoor Issues button shows conflict severity indicator
+PASS issues drawer opens
+PASS legend shows conflict count
+PASS legend shows warning count
+PASS legend shows advisory count
+PASS unknown-acronym conflict text
+PASS unassigned-row warning text
+PASS overlap warning text
+PASS invalid time range text
+PASS lens advisory text
+PASS exact row context shown
+PASS category context shown
+PASS screenshot outdoor-issues-drawer-1440x900.png
+PASS severity groups ordered conflict → warning → advisory — 137<236<870
+PASS cross-midnight cross-day overlap detected
+PASS exactly 3 overlap warnings (or1×or2, or2×or8, or7×or9) — count=3
+PASS drawer closes after go-to navigation
+PASS go-to row scrolls target into view (or4 visible)
+PASS target row flashes highlight ring — border-b border-slate-100 last:border-0 align-top shadow-[inset_0_0_0_2px_#2563eb]
+PASS category deep-link makes category row visible
+PASS category row flashes highlight
+PASS screenshot outdoor-go-to-category-row-1440x900.png
+PASS cross-day deep-link switches day tab and shows target row
+PASS URL carries the deep-link day — http://localhost:3107/events/6c0710000000000000000001?tab=tactic&day=2026-12-20&focus=or10
+PASS screenshot outdoor-go-to-day3-row-1440x900.png
+PASS HYROX tactic renders
+PASS HYROX Issues button shows count 8 — Issues 8
+PASS same-shift duplicate conflict text
+PASS unmanned station warning text
+PASS station kit advisory text
+PASS incomplete break warning text
+PASS zero-length break warning text
+PASS shift/station context shown
+PASS no false duplicate for cover/LS/external roles
+PASS no unmanned flag for optional Burpees or external Farmers
+PASS screenshot hyrox-issues-drawer-1440x900.png
+PASS hyrox station cells render after go-to
+PASS hyrox target cell flashes highlight — flashing=2
+PASS screenshot hyrox-go-to-station-cell-1440x900.png
+PASS clean event tactic renders
+PASS clean event Issues button shows no count badge — Issues
+PASS meaningful empty state
+PASS empty state explains limits honestly
+PASS empty state does not claim complete validity
+PASS screenshot clean-event-issues-empty-1440x900.png
+PASS drawer closes on Escape
+PASS overnight row not flagged as invalid time
+PASS no overlap invented for rows missing times
+PASS CC without lens data gets no lens advisory
+PASS outdoor public page renders — chars=1116
+PASS public page has no Issues UI
+PASS screenshot public-outdoor-regression-1440x900.png
+PASS HYROX public page renders with stations — chars=1043
+PASS HYROX public page has no Issues UI
+PASS screenshot public-hyrox-regression-1440x900.png
+PASS mobile issues sheet opens
+PASS mobile sheet shows severity legend
+PASS mobile sheet is full-width — width=390

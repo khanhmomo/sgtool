@@ -43,3 +43,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# isolated stress/load-test scratch output (scripts are source; artifacts are not)
+/.stress-artifacts

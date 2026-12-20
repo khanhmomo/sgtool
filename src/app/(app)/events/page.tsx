@@ -71,7 +71,7 @@ export default async function EventsPage(props: {
     ]),
   ]);
 
-  const dto = events.map(serializeEvent);
+  const dto = events.map((e) => serializeEvent(e));
   const counts: Partial<Record<EventStatus, number>> = {};
   let total = 0;
   for (const r of statusRows) {

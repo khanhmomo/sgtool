@@ -1,0 +1,102 @@
+2026-12-19T05:36:34.613Z
+PASS isolated fixture database — true
+PASS HYROX scope fixture — already present
+PASS owner sign-in — http://localhost:3105/dashboard
+PASS operations interface renders
+PASS day counter uses authoritative event day
+PASS selected/current day relationship explicit
+PASS event-local clock is displayed
+PASS server data freshness is displayed
+PASS timezone offset label is minute-aligned
+PASS planned coverage indicator
+PASS unassigned required position count
+PASS camera-check indicator
+PASS one-shot GPX indicator
+PASS open issue indicator
+PASS schedule timeline panel
+PASS planned/completed legend
+PASS timed schedule entry
+PASS untimed schedule entry retained
+PASS missing schedule time explicitly unknown
+PASS ambiguous schedule day is not guessed
+PASS action-required panel
+PASS unassigned-position action
+PASS unknown-roster action
+PASS pending camera-check action
+PASS camera-check submission time uses event zone
+PASS missing expected GPX action
+PASS operational checklist action
+PASS position overview panel
+PASS planned position Bike 1
+PASS planned position Run Finish
+PASS hand-camera report chip
+PASS LS GPX report chip
+PASS report accuracy visible
+PASS empty notes state
+PASS truthful-evidence legend
+PASS desktop 1440×900 operations: no horizontal document overflow — {"inner":1440,"doc":1440,"body":1440,"client":1440}
+PASS screenshot operations-desktop-1440x900-initial.png
+PASS manual issue appears as open
+PASS note author acronym visible
+PASS issue resolution actor visible
+PASS manual issue create/resolve lifecycle
+PASS manual TL confirmation visible
+PASS schedule confirmation write path
+PASS position confirmation write path
+PASS desktop 1440×900 populated operations: no horizontal document overflow — {"inner":1440,"doc":1440,"body":1440,"client":1440}
+PASS screenshot operations-desktop-1440x900-populated.png
+PASS next-day control is keyboard operable
+PASS next-day navigation changes day counter
+PASS future-day relationship explicit
+PASS future selection keeps actual current day visible
+PASS future planned position
+PASS future schedule entry
+PASS save feedback does not leak across day navigation
+PASS desktop future day: no horizontal document overflow — {"inner":1440,"doc":1440,"body":1440,"client":1440}
+PASS screenshot operations-future-day-1440x900.png
+PASS Today returns to actual event day
+PASS current-day relationship restored
+PASS day selector opens historical day
+PASS historical-day relationship explicit
+PASS historical schedule entry
+PASS historical planned position
+PASS screenshot operations-historical-day-1440x900.png
+PASS deep link activates Tactic tab state
+PASS unassigned action deep-links to Tactic row — http://localhost:3105/events/6b2617d6f34124a13b426915?tab=tactic&day=2026-12-19%7C&focus=r-transition
+PASS screenshot operations-deep-link-tactic-1440x900.png
+PASS position Map detail deep-links to Course position — http://localhost:3105/events/6b2617d6f34124a13b426915?tab=course&focus=pos-run
+PASS screenshot operations-deep-link-course-1440x900.png
+PASS operations renders at 1280×720
+PASS position panel renders at 1280×720
+PASS desktop 1280×720: no horizontal document overflow — {"inner":1280,"doc":1280,"body":1280,"client":1280}
+PASS screenshot operations-desktop-1280x720.png
+PASS operations renders at 1920×1080
+PASS position panel renders at 1920×1080
+PASS desktop 1920×1080: no horizontal document overflow — {"inner":1920,"doc":1920,"body":1920,"client":1920}
+PASS screenshot operations-desktop-1920x1080.png
+PASS operations renders at 2560×1440
+PASS position panel renders at 2560×1440
+PASS desktop 2560×1440: no horizontal document overflow — {"inner":2560,"doc":2560,"body":2560,"client":2560}
+PASS screenshot operations-desktop-2560x1440.png
+PASS HYROX/indoor scope hides Operations tab
+PASS screenshot operations-hyrox-scope-hidden-1440x900.png
+PASS operations renders at mobile 390×844
+PASS day context readable at mobile 390
+PASS actions readable at mobile 390
+PASS mobile 390×844: no horizontal document overflow — {"inner":390,"doc":390,"body":390,"client":390}
+PASS screenshot operations-mobile-390x844.png
+PASS operations renders at mobile 360×800
+PASS day context readable at mobile 360
+PASS actions readable at mobile 360
+PASS mobile 360×800: no horizontal document overflow — {"inner":360,"doc":360,"body":360,"client":360}
+PASS screenshot operations-mobile-360x800.png
+PASS public photographer desktop hides operational notes
+PASS public photographer desktop hides private action-required panel
+PASS public photographer desktop: no horizontal document overflow — {"inner":1280,"doc":1280,"body":1280,"client":1280}
+PASS screenshot public-photographer-regression-desktop-1280x720.png
+PASS public photographer mobile hides operational notes
+PASS public photographer mobile hides private action-required panel
+PASS public photographer mobile: no horizontal document overflow — {"inner":390,"doc":390,"body":390,"client":390}
+PASS screenshot public-photographer-regression-mobile-390x844.png
+PASS no browser page errors or console errors
+PASS no failed application resource responses

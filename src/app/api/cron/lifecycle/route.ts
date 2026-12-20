@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { reconcileAll } from "@/lib/lifecycle-engine";
+import { scanTacticHistoryRetention } from "@/lib/tactic-retention";
 import { logServerError } from "@/lib/errors";
 import { withTelemetry } from "@/lib/api-telemetry";
 
@@ -35,15 +36,38 @@ async function GET_handler(req: Request) {
     // traffic, which is what makes availability over time calculable.
     const { runAllProbes } = await import("@/lib/health-probes");
     const { bufferHealth, flushTelemetry } = await import("@/lib/telemetry");
-    const [result, probes] = await Promise.all([
+    // Continuous durable rollup repair on every tick: the reconciler persists
+    // its newest fully-reconciled minute in MongoDB, so scheduler jitter or
+    // missed invocations only delay — never skip — coverage, and catch-up is
+    // bounded per invocation. Steady-state cost is one or two closed minutes
+    // per tick; the fast path when caught up is a single small indexed read.
+    const reconcileRollups = Promise.all([import("@/lib/telemetry-rollup"), import("@/lib/telemetry")]).then(
+      ([{ reconcileTelemetryDurable }, { TELEMETRY_ENV }]) => reconcileTelemetryDurable(TELEMETRY_ENV)
+    );
+    const [result, probes, revisionRetention] = await Promise.all([
       reconcileAll({ source: "cron" }),
       runAllProbes(),
+      scanTacticHistoryRetention(),
     ]);
+    const rollupReconciliation = await reconcileRollups.catch(() => null);
     for (const pr of probes) {
       bufferHealth({ ts: new Date(), service: pr.service, ok: pr.ok, durMs: pr.durMs, detail: pr.detail });
     }
     await flushTelemetry(); // cron is a reliable drain point even in zero-traffic periods
-    return NextResponse.json({ ok: !result.error, ...result, probes: probes.map((p) => ({ service: p.service, ok: p.ok })) });
+    // A completed pass can truthfully return 200 even when it transitions
+    // nothing, but an engine-level failure must not look successful to an
+    // external scheduler or HTTP monitor. Per-event failures and degraded
+    // dependency probes remain visible in the JSON/telemetry instead.
+    return NextResponse.json(
+      {
+        ok: !result.error, ...result, revisionRetention,
+        rollupReconciliation: rollupReconciliation
+          ? { minutes: rollupReconciliation.minutes, rows: rollupReconciliation.rows, pendingMinutes: rollupReconciliation.pendingMinutes, outcome: rollupReconciliation.outcome }
+          : { outcome: "error" },
+        probes: probes.map((p) => ({ service: p.service, ok: p.ok })),
+      },
+      { status: result.error ? 503 : 200 },
+    );
   } catch (err) {
     void logServerError("/api/cron/lifecycle", err);
     return NextResponse.json({ error: "reconciliation failed" }, { status: 500 });

@@ -1,0 +1,416 @@
+import { describe, expect, it } from "vitest";
+import type { HyroxDayPlan, Photographer } from "@/types";
+import { defaultHyroxTactic, hyroxStationsForType } from "@/lib/hyrox-stations";
+import {
+  generateHyroxRotation,
+  rotationBasisFingerprint,
+  type RotationConfig,
+} from "@/lib/hyrox-rotation";
+
+const REQUIRED = [0, 1, 2, 4, 6, 7];
+const SHOOTING = [0, 1, 2, 3, 4, 6, 7, 8, 9];
+const D1 = "2026-06-20";
+const D2 = "2026-06-21";
+
+function person(tag: string, lenses = ""): Photographer {
+  return {
+    id: `p-${tag}`,
+    acronym: tag,
+    name: `Photographer ${tag}`,
+    phone: "",
+    email: "",
+    role: "Photographer",
+    vehicle: "",
+    notes: "",
+    lenses,
+  };
+}
+
+function roster(count: number, lenses = ""): Photographer[] {
+  return Array.from({ length: count }, (_, i) => person(String.fromCharCode(65 + i) + String.fromCharCode(65 + i), lenses));
+}
+
+const tag = (p: Photographer) => p.acronym || p.name;
+
+function day(date: string, shifts = 1, type = "HYROX"): HyroxDayPlan {
+  const tactic = defaultHyroxTactic(hyroxStationsForType(type));
+  while (tactic.shifts.length < shifts) tactic.shifts.push(hyroxStationsForType(type).map((station) => ({
+    station,
+    photographers: [],
+    ls: [],
+    breaks: [],
+    cover: [],
+    note: "",
+  })));
+  return { date, callTime: "", published: false, tactic };
+}
+
+function event(input: {
+  photographers: Photographer[];
+  days: HyroxDayPlan[];
+  type?: string;
+  date?: string;
+  endDate?: string;
+}) {
+  return {
+    id: "evt-rotation-test",
+    type: input.type || "HYROX",
+    date: input.date || D1,
+    endDate: input.endDate || input.days[input.days.length - 1]?.date || D1,
+    photographers: input.photographers,
+    hyrox: input.days,
+  };
+}
+
+function configFor(photographers: Photographer[], scope: RotationConfig["scope"], overrides: Partial<RotationConfig> = {}): RotationConfig {
+  return {
+    scope,
+    photographers: photographers.map((p) => ({
+      tag: tag(p),
+      eligible: true,
+      unavailable: [],
+      allowedStations: null,
+    })),
+    stations: SHOOTING.map((stationIndex) => ({
+      stationIndex,
+      required: REQUIRED.includes(stationIndex),
+      slots: REQUIRED.includes(stationIndex) ? 1 : 0,
+    })),
+    locks: [],
+    options: {
+      avoidConsecutiveDays: true,
+      avoidSameDayRepeats: true,
+      avoidSeparateRepeats: true,
+      balanceWorkload: true,
+      preferEquipmentFit: true,
+      preserveExisting: true,
+    },
+    ...overrides,
+  };
+}
+
+function assigned(result: ReturnType<typeof generateHyroxRotation>, date: string, shift: number, stationIndex: number) {
+  return result.cells.find((c) => c.date === date && c.shift === shift && c.stationIndex === stationIndex)?.after || [];
+}
+
+describe("HYROX deterministic rotation generator", () => {
+  it("fills required coverage in a single day while preserving LS, cover, breaks, switch groups, notes and publication", () => {
+    const people = roster(8);
+    const d = day(D1);
+    d.published = true;
+    d.note = "keep the day note";
+    d.tactic.switchNote = "keep switch instruction";
+    d.tactic.breakNote = "keep break instruction";
+    d.tactic.switchGroups = [{ id: "sg1", name: "Round 1", photographers: ["AA"], stations: ["SkiErg"] }];
+    d.tactic.shifts[0][5].photographers = ["EXT1"]; // Farmers Carry external crew
+    d.tactic.shifts[0][8].ls = ["LS1"];
+    d.tactic.shifts[0][4].cover = ["JJ"];
+    d.tactic.shifts[0][4].breaks = [{ start: "10:00", end: "10:30" }];
+    d.tactic.breaks = [{ rows: { SkiErg: [{ start: "09:00", end: "09:30", cover: "AA" }] } }];
+
+    const result = generateHyroxRotation(event({ photographers: people, days: [d] }), configFor(people, [{ date: D1, shifts: [0] }]));
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(result.summary.filledSlots).toBe(6);
+    const used = result.cells.filter((c) => c.date === D1).flatMap((c) => c.after);
+    expect(new Set(used).size).toBe(used.length);
+    const out = result.hyrox[0];
+    expect(out.published).toBe(true);
+    expect(out.note).toBe("keep the day note");
+    expect(out.tactic.switchNote).toBe("keep switch instruction");
+    expect(out.tactic.breakNote).toBe("keep break instruction");
+    expect(out.tactic.switchGroups).toEqual(d.tactic.switchGroups);
+    expect(out.tactic.shifts[0][5].photographers).toEqual(["EXT1"]);
+    expect(out.tactic.shifts[0][8].ls).toEqual(["LS1"]);
+    expect(out.tactic.shifts[0][4].cover).toEqual(["JJ"]);
+    expect(out.tactic.shifts[0][4].breaks).toEqual([{ start: "10:00", end: "10:30" }]);
+    expect(out.tactic.breaks).toEqual(d.tactic.breaks);
+    expect(result.summary.affectedPublishedDays).toEqual([D1]);
+  });
+
+  it("reduces consecutive-day station repetition across multi-day scopes", () => {
+    const people = roster(8);
+    const result = generateHyroxRotation(
+      event({ photographers: people, days: [day(D1), day(D2)] }),
+      configFor(people, [{ date: D1, shifts: [0] }, { date: D2, shifts: [0] }])
+    );
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    for (const stationIndex of REQUIRED) {
+      const first = assigned(result, D1, 0, stationIndex)[0];
+      const second = assigned(result, D2, 0, stationIndex)[0];
+      expect(second, `station ${stationIndex} repeated ${first}`).not.toBe(first);
+    }
+    expect(result.summary.soft.consecutiveDayStationRepeats).toBe(0);
+  });
+
+  it("handles multiple shifts and reduces unnecessary same-day station repetition", () => {
+    const people = roster(8);
+    const d1 = day(D1, 2);
+    const result = generateHyroxRotation(
+      event({ photographers: people, days: [d1] }),
+      configFor(people, [{ date: D1, shifts: [0, 1] }])
+    );
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    for (const shiftIndex of [0, 1]) {
+      const used = result.cells.filter((c) => c.shift === shiftIndex).flatMap((c) => c.after);
+      expect(new Set(used).size).toBe(used.length);
+    }
+    for (const stationIndex of REQUIRED) {
+      expect(assigned(result, D1, 1, stationIndex)[0]).not.toBe(assigned(result, D1, 0, stationIndex)[0]);
+    }
+    expect(result.summary.soft.sameDayStationRepeats).toBe(0);
+  });
+
+  it("honors explicit availability without inventing schedule facts", () => {
+    const people = roster(8);
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }]);
+    cfg.photographers.find((p) => p.tag === "AA")!.unavailable = [`${D1}|0`];
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1, 2)] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(result.cells.filter((c) => c.shift === 0).flatMap((c) => c.after)).not.toContain("AA");
+  });
+
+  it("keeps exact locked assignments, including shared locks, and may replace unlocked manual cells", () => {
+    const people = roster(8);
+    const d = day(D1);
+    d.tactic.shifts[0][1].photographers = ["BB"];
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    cfg.locks = [{ date: D1, shift: 0, stationIndex: 0, photographers: ["AA"] }];
+    const result = generateHyroxRotation(event({ photographers: people, days: [d] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(assigned(result, D1, 0, 0)).toEqual(["AA"]);
+    expect(result.cells.find((c) => c.stationIndex === 0)?.locked).toBe(true);
+  });
+
+  it("rejects simultaneously incompatible locked assignments with a hard-constraint explanation", () => {
+    const people = roster(8);
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    cfg.locks = [
+      { date: D1, shift: 0, stationIndex: 0, photographers: ["AA"] },
+      { date: D1, shift: 0, stationIndex: 1, photographers: ["AA"] },
+    ];
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1)] }), cfg);
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.code === "locked-simultaneous-conflict")).toBe(true);
+  });
+
+  it("explains insufficient photographers instead of forcing invalid simultaneous coverage", () => {
+    const people = roster(4);
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1)] }), configFor(people, [{ date: D1, shifts: [0] }]));
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.code === "insufficient-photographers")).toBe(true);
+    expect(result.hyrox).toEqual([]);
+  });
+
+  it("supports explicit station qualification restrictions and shared roles", () => {
+    const people = roster(8);
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    cfg.photographers.find((p) => p.tag === "AA")!.allowedStations = [0];
+    cfg.stations.find((s) => s.stationIndex === 0)!.slots = 2;
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1)] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(assigned(result, D1, 0, 0)).toHaveLength(2);
+    expect(new Set(assigned(result, D1, 0, 0)).size).toBe(2);
+    if (assigned(result, D1, 0, 0).includes("AA")) {
+      expect(result.cells.flatMap((c) => c.after).filter((x) => x === "AA")).toHaveLength(1);
+    }
+  });
+
+  it("uses Youngstars station variants without treating Farmers Carry or LS Arch as generated primary stations", () => {
+    const people = roster(8);
+    const type = "HYROX Youngstars";
+    const d = day(D1, 1, type);
+    const result = generateHyroxRotation(
+      event({ photographers: people, days: [d], type }),
+      configFor(people, [{ date: D1, shifts: [0] }])
+    );
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(result.cells.some((c) => /farmers|ls\s*arch/i.test(c.station))).toBe(false);
+    expect(result.cells.find((c) => c.stationIndex === 4)?.station).toBe("Row");
+    expect(result.hyrox[0].tactic.shifts[0][5].photographers).toEqual([]);
+  });
+
+  it("is deterministic for identical event data and configuration", () => {
+    const people = roster(8);
+    const e = event({ photographers: people, days: [day(D1, 2), day(D2, 2)] });
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }, { date: D2, shifts: [0, 1] }]);
+    const a = generateHyroxRotation(e, cfg);
+    const b = generateHyroxRotation(e, cfg);
+    expect(a.ok).toBe(true);
+    expect(a.resultFingerprint).toBe(b.resultFingerprint);
+    expect(a.cells).toEqual(b.cells);
+    expect(rotationBasisFingerprint(e, cfg)).toBe(rotationBasisFingerprint(e, cfg));
+  });
+
+  it("uses unselected prior-day assignments as repetition context", () => {
+    const people = roster(8);
+    const prior = day(D1);
+    prior.tactic.shifts[0][0].photographers = ["AA"];
+    const selected = day(D2);
+    const result = generateHyroxRotation(
+      event({ photographers: people, days: [prior, selected] }),
+      configFor(people, [{ date: D2, shifts: [0] }])
+    );
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(assigned(result, D2, 0, 0)[0]).not.toBe("AA");
+  });
+
+  it("prefers verified suitable equipment without treating unknown kit as disqualifying", () => {
+    const people = roster(8);
+    people[0].lenses = "16-35mm f/2.8"; // AA is verified green for SkiErg
+    const result = generateHyroxRotation(
+      event({ photographers: people, days: [day(D1)] }),
+      configFor(people, [{ date: D1, shifts: [0] }])
+    );
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(assigned(result, D1, 0, 0)).toContain("AA");
+  });
+
+  it("reports impossible qualification constraints rather than guessing", () => {
+    const people = roster(8);
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    for (const p of cfg.photographers) p.allowedStations = [1]; // nobody can cover SkiErg
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1)] }), cfg);
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.code === "no-candidate-for-station" && p.stationIndex === 0)).toBe(true);
+  });
+
+  it("requires an explicit eligibility decision for every current roster member", () => {
+    const people = roster(8);
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    cfg.photographers = cfg.photographers.slice(1);
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1)] }), cfg);
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.code === "missing-photographer-config")).toBe(true);
+  });
+});
+
+describe("HYROX rotation operational refinements", () => {
+  it("creates explicitly configured missing shifts from the station template without overwriting existing rows", () => {
+    const people = roster(16);
+    const d = day(D1, 1);
+    d.tactic.shifts[0][0].photographers = ["AA"];
+    d.tactic.shifts[0][0].cover = ["JJ"];
+    d.tactic.shifts[0][0].note = "keep shift one note";
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1], shiftCount: 2, createShifts: [1] }]);
+    cfg.locks = [{ date: D1, shift: 0, stationIndex: 0, photographers: ["AA"] }];
+    const result = generateHyroxRotation(event({ photographers: people, days: [d] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(result.hyrox[0].tactic.shifts).toHaveLength(2);
+    expect(result.hyrox[0].tactic.shifts[0][0].cover).toEqual(["JJ"]);
+    expect(result.hyrox[0].tactic.shifts[0][0].note).toBe("keep shift one note");
+    expect(result.hyrox[0].tactic.shifts[1].map((row) => row.station)).toEqual(hyroxStationsForType("HYROX"));
+    expect(result.summary.createdShifts).toEqual([{ date: D1, shift: 1 }]);
+    expect(result.changedDates).toEqual([D1]);
+  });
+
+  it("warns when explicit shift creation changes a published day even without assignment edits", () => {
+    const people = roster(4);
+    const d = day(D1, 1);
+    d.published = true;
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1], shiftCount: 2, createShifts: [1] }]);
+    for (const station of cfg.stations) {
+      station.required = false;
+      station.slots = 0;
+    }
+    const result = generateHyroxRotation(event({ photographers: people, days: [d] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(result.summary.changedCells).toBe(0);
+    expect(result.changedDates).toEqual([D1]);
+    expect(result.summary.affectedPublishedDays).toEqual([D1]);
+  });
+
+  it("rejects a selected missing shift unless shift creation is explicit", () => {
+    const people = roster(8);
+    const result = generateHyroxRotation(
+      event({ photographers: people, days: [day(D1, 1)] }),
+      configFor(people, [{ date: D1, shifts: [0, 1] }])
+    );
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.code === "shift-not-present" && p.shift === 1)).toBe(true);
+  });
+
+  it("rejects attempts to configure more than the operational two shifts per day", () => {
+    const people = roster(8);
+    const result = generateHyroxRotation(
+      event({ photographers: people, days: [day(D1, 1)] }),
+      configFor(people, [{ date: D1, shifts: [0, 1], shiftCount: 3, createShifts: [1] }])
+    );
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.code === "invalid-shift-count" && p.message.includes("between 1 and 2"))).toBe(true);
+  });
+
+  it("supports sparse per-day and per-shift station staffing overrides", () => {
+    const people = roster(18);
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1], shiftCount: 2, createShifts: [1] }]);
+    for (const station of cfg.stations) {
+      station.slots = 0;
+      station.required = false;
+    }
+    cfg.stationUnits = [
+      { date: D1, shift: 0, stationIndex: 0, slots: 4 },
+      { date: D1, shift: 0, stationIndex: 1, slots: 2 },
+      { date: D1, shift: 1, stationIndex: 0, slots: 1 },
+    ];
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1, 1)] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(assigned(result, D1, 0, 0)).toHaveLength(4);
+    expect(assigned(result, D1, 0, 1)).toHaveLength(2);
+    expect(assigned(result, D1, 1, 0)).toHaveLength(1);
+    expect(result.summary.units.find((u) => u.date === D1 && u.shift === 0)?.targetSlots).toBe(6);
+    expect(result.summary.units.find((u) => u.date === D1 && u.shift === 1)?.targetSlots).toBe(1);
+  });
+
+  it("excludes confirmed jumpers from generated primaries for their day while preserving LS and cover data", () => {
+    const people = roster(12);
+    const d = day(D1, 2);
+    d.tactic.shifts[0][8].ls = ["AA"];
+    d.tactic.shifts[0][4].cover = ["AA"];
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }]);
+    cfg.jumpers = [{ date: D1, photographers: ["AA"] }];
+    const result = generateHyroxRotation(event({ photographers: people, days: [d] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(result.cells.filter((c) => c.date === D1).flatMap((c) => c.after)).not.toContain("AA");
+    expect(result.hyrox[0].jumpers).toEqual(["AA"]);
+    expect(result.hyrox[0].tactic.shifts[0][8].ls).toEqual(["AA"]);
+    expect(result.hyrox[0].tactic.shifts[0][4].cover).toEqual(["AA"]);
+    expect(result.summary.units.every((u) => u.jumpers.includes("AA"))).toBe(true);
+  });
+
+  it("allows the same photographer as a primary on another day when not in that day's jumper pool", () => {
+    const people = roster(8);
+    const cfg = configFor(people, [{ date: D2, shifts: [0] }]);
+    cfg.jumpers = [{ date: D1, photographers: ["AA"] }, { date: D2, photographers: [] }];
+    for (const station of cfg.stations) {
+      station.required = station.stationIndex === 0;
+      station.slots = station.stationIndex === 0 ? 1 : 0;
+    }
+    for (const p of cfg.photographers) {
+      if (p.tag !== "AA") p.allowedStations = [1];
+    }
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1), day(D2)] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(assigned(result, D2, 0, 0)).toContain("AA");
+    expect(result.hyrox.find((d) => d.date === D1)?.jumpers).toEqual(["AA"]);
+    expect(result.hyrox.find((d) => d.date === D2)?.jumpers).toBeUndefined();
+  });
+
+  it("explains locked primary conflicts with the jumper pool without removing the lock", () => {
+    const people = roster(8);
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    cfg.jumpers = [{ date: D1, photographers: ["AA"] }];
+    cfg.locks = [{ date: D1, shift: 0, stationIndex: 0, photographers: ["AA"] }];
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1)] }), cfg);
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.code === "locked-jumper-conflict" && p.subject === "AA")).toBe(true);
+    expect(result.hyrox).toEqual([]);
+  });
+
+  it("explains insufficient photographers after daily jumper exclusion", () => {
+    const people = roster(7);
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    cfg.jumpers = [{ date: D1, photographers: ["AA", "BB"] }];
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1)] }), cfg);
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.code === "insufficient-photographers")).toBe(true);
+  });
+});

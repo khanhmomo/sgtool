@@ -3,15 +3,17 @@
  * honest operational picture for the System & Analytics tab.
  *
  * Honesty rules enforced here:
- *  - Percentiles are computed from raw recorded samples in the window —
- *    never averaged from other percentiles.
+ *  - Percentiles are interpolated from exact per-minute latency histograms
+ *    merged by addition — never averaged from other percentiles. Histogram
+ *    interpolation is approximate within a bin width and labeled as such.
  *  - Zero samples means "no data / unknown", never green.
  *  - Zero errors means zero recorded errors — displayed with sample counts
  *    so missing coverage is distinguishable from health.
  *  - Availability is calculated only over windows with actual probe coverage.
  */
 import { connectDB } from "./db";
-import { TelemetryRequest, TelemetryError, TelemetryRum, TelemetryHealth, LifecycleRun, Event } from "./models";
+import { TelemetryError, TelemetryRum, TelemetryHealth, TelemetryMinute, LifecycleRun, Event } from "./models";
+import { histPercentile, HIST_SLOTS, minuteOf } from "./telemetry-rollup";
 import { TELEMETRY_ENV, APP_VERSION, DEPLOY_REGION } from "./telemetry";
 
 export type HealthState = "operational" | "degraded" | "critical" | "unknown" | "stale" | "not-monitored";
@@ -50,13 +52,28 @@ function stats(durations: number[]) {
 // Used by both the monitoring endpoint and the operational dashboard so the
 // Command Center and System & Analytics can never contradict each other.
 export interface LifecycleRunLike {
-  createdAt: Date | string; durationMs: number; evaluated: number;
+  createdAt: Date | string; finishedAt?: Date | string | null; durationMs: number; evaluated: number;
   transitioned: number; failed: number; error: string; source: string;
 }
 export const LIFECYCLE_EXPECTED_MS = 60_000;
 export function lifecycleGraceMs(): number {
   return Number(process.env.LIFECYCLE_STALE_GRACE_MS ?? "180000") || 180000;
 }
+
+function timeOf(v: Date | string | null | undefined): number | null {
+  if (!v) return null;
+  const ms = new Date(v).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Classify cron execution health. A run document is created when execution
+ * starts and completed later; a serverless timeout therefore leaves behind a
+ * run with no finishedAt. Treating that start timestamp as a successful run
+ * would report a dead scheduler green, so only finished runs count as completed
+ * evidence. A newly started unfinished run is neutral evidence; once it is
+ * older than the normal cadence plus grace it is a failed execution.
+ */
 export function classifyLifecycle(runs: LifecycleRunLike[], nowMs = Date.now()): {
   state: HealthState;
   lastRun: Date | null;
@@ -64,58 +81,64 @@ export function classifyLifecycle(runs: LifecycleRunLike[], nowMs = Date.now()):
   schedulingDelay: number | null;
   consecutiveFailures: number;
   avgDurationMs: number | null;
+  unfinishedRuns: number;
 } {
   const cronRuns = runs.filter((r) => r.source === "cron");
-  const lastCron = cronRuns[0] || null;
-  const age = lastCron ? nowMs - new Date(lastCron.createdAt).getTime() : null;
+  const completed = cronRuns.filter((r) => timeOf(r.finishedAt) !== null);
+  const lastCompleted = completed[0] || null;
+  const lastCompletedStart = timeOf(lastCompleted?.createdAt);
+  const staleAfterMs = LIFECYCLE_EXPECTED_MS + lifecycleGraceMs();
+
+  // Only unfinished runs newer than the latest completion represent current
+  // scheduler health. Older interrupted runs are history, not a permanent failure.
+  const currentUnfinished = cronRuns.filter((r) => {
+    const started = timeOf(r.createdAt);
+    return timeOf(r.finishedAt) === null && started !== null &&
+      (lastCompletedStart === null || started > lastCompletedStart);
+  });
+  const expiredUnfinished = currentUnfinished.some((r) => {
+    const started = timeOf(r.createdAt);
+    return started !== null && nowMs - started > staleAfterMs;
+  });
+
   let consecFail = 0;
-  for (const r of cronRuns) {
+  for (const r of completed) {
     if (r.error) consecFail++; else break;
   }
+
+  // Freshness is based only on completed evidence. An unfinished start must
+  // not reset the staleness clock and make a scheduler that never finishes look green.
+  const age = lastCompletedStart !== null ? nowMs - lastCompletedStart : null;
+
   let state: HealthState;
-  if (!lastCron) state = "unknown";
-  else if (lastCron.error) state = "critical";
-  else if (age !== null && age > LIFECYCLE_EXPECTED_MS + lifecycleGraceMs()) state = "stale";
-  else if (cronRuns.slice(0, 5).some((r) => r.error)) state = "degraded";
+  if (!cronRuns.length) state = "unknown";
+  else if (expiredUnfinished) state = "critical";
+  else if (!lastCompleted) state = "unknown"; // first run may legitimately be in progress
+  else if (lastCompleted.error) state = "critical";
+  else if (age !== null && age > staleAfterMs) state = "stale";
+  else if (lastCompleted.failed > 0 || completed.slice(0, 5).some((r) => r.error)) state = "degraded";
   else state = "operational";
+
   return {
     state,
-    lastRun: lastCron ? new Date(lastCron.createdAt) : null,
+    lastRun: lastCompletedStart !== null ? new Date(lastCompletedStart) : null,
     ageMs: age,
     schedulingDelay: age !== null ? Math.max(0, age - LIFECYCLE_EXPECTED_MS) : null,
     consecutiveFailures: consecFail,
-    avgDurationMs: cronRuns.length
-      ? Math.round(cronRuns.reduce((a, r) => a + r.durationMs, 0) / cronRuns.length)
+    avgDurationMs: completed.length
+      ? Math.round(completed.reduce((a, r) => a + r.durationMs, 0) / completed.length)
       : null,
+    unfinishedRuns: currentUnfinished.length,
   };
 }
 
 
-
-interface ReqDoc {
-  ts: Date; route: string; method: string; status: number; durMs: number;
-  ok: boolean; kind: string; bytes?: number; eventId?: string; category?: string;
-}
 
 // user-facing traffic = photographer + team-leader + auth — the experience
 // actual users have. Admin and internal monitoring traffic is excluded so the
 // dashboard's own polling never masquerades as user experience.
 const USER_FACING = new Set(["photographer", "team-leader", "auth"]);
 const CATEGORIES = ["photographer", "team-leader", "admin", "internal", "cron", "auth", "other"] as const;
-
-function legacyCategory(route: string): string {
-  // samples captured before classification existed — classify by the same rules
-  if (route.startsWith("/api/cron")) return "cron";
-  if (route.startsWith("/api/telemetry")) return "internal";
-  if (route.startsWith("/api/admin")) return "admin";
-  if (route.startsWith("/api/public") || route.startsWith("/api/e/")) return "photographer";
-  if (route.startsWith("/api/auth") || route === "/api/register") return "auth";
-  if (route.startsWith("/api/") || route.startsWith("upload:")) return "team-leader";
-  return "other";
-}
-function catOf(s: ReqDoc): string {
-  return s.category || legacyCategory(s.route);
-}
 
 export async function getMonitoringData(rangeKey: string) {
   await connectDB();
@@ -125,136 +148,339 @@ export async function getMonitoringData(rangeKey: string) {
   const env = TELEMETRY_ENV;
   const envFilter = { env };
 
-  const [apiSamples, dbSamples, rumSamples, healthSamples, errorGroups, lifecycleRuns] = await Promise.all([
-    TelemetryRequest.find({ ...envFilter, kind: "api", ts: { $gte: since } }).select("-spans").sort({ ts: 1 }).lean() as Promise<ReqDoc[]>,
-    TelemetryRequest.find({ ...envFilter, kind: "db", ts: { $gte: since } }).select("-spans").sort({ ts: 1 }).lean() as Promise<ReqDoc[]>,
+  // fixed-resolution bucket series — explicit nulls for empty buckets so the
+  // charts render honest gaps instead of implying continuity
+  const sinceMs = since.getTime();
+  const span = now - sinceMs;
+  const bucketMs = Math.max(60_000, Math.ceil(span / 60 / 60_000) * 60_000);
+  const nBuckets = Math.ceil(span / bucketMs);
+
+  interface LatencyAgg {
+    count: number;
+    sumMs?: number | null;
+    maxMs?: number | null;
+    hist?: number[];
+  }
+  interface EndpointAgg extends LatencyAgg {
+    _id: { method: string; route: string };
+    category?: string;
+    errors: number;
+    clientErrors: number;
+    s2xx: number;
+    s3xx: number;
+    s4xx: number;
+    s5xx: number;
+    first5xxTs: Date | null;
+    lastRequest: Date;
+  }
+  interface EndpointHalfAgg extends LatencyAgg { _id: { method: string; route: string; half: number } }
+  interface CategoryAgg extends LatencyAgg { _id: string; errors: number }
+  interface OverallAgg extends LatencyAgg { _id: string | null; errors?: number }
+  interface BucketAgg extends LatencyAgg { _id: number; errors: number }
+  interface UploadAgg extends LatencyAgg { _id: null; bytes: number; opFail: number }
+  interface DbOpAgg extends LatencyAgg { _id: string; errors: number }
+  interface DbOverallAgg extends LatencyAgg { _id: null; errors: number; slowCount: number }
+  interface DbBucketAgg extends LatencyAgg { _id: number }
+  interface ApiFacet {
+    endpoints: EndpointAgg[];
+    endpointHalves: EndpointHalfAgg[];
+    overall: OverallAgg[];
+    categories: CategoryAgg[];
+    userFacing: OverallAgg[];
+    buckets: BucketAgg[];
+    uploads: UploadAgg[];
+  }
+  interface DbFacet { ops: DbOpAgg[]; overall: DbOverallAgg[]; buckets: DbBucketAgg[] }
+
+  const roundMs = (value: number | null | undefined) => Math.round((value || 0) * 100) / 100;
+  // Percentiles are interpolated from merged exact histogram bin counts.
+  // Means use exact sums/counts; maxima are exact. Interpolation error is
+  // bounded by the width of the hit bin and labeled in percentileMethod.
+  const aggStats = (row?: Partial<LatencyAgg>) => {
+    const hist = row?.hist || [];
+    const count = row?.count || 0;
+    return {
+      count,
+      avg: count ? roundMs((row?.sumMs || 0) / count) : 0,
+      p50: histPercentile(hist, 50),
+      p75: histPercentile(hist, 75),
+      p95: histPercentile(hist, 95),
+      p99: histPercentile(hist, 99),
+      max: roundMs(row?.maxMs),
+    };
+  };
+
+  // Minute-rollups are pre-aggregated at write time, so every counter here is
+  // a plain sum of exact values. Histogram slots merge by addition — the one
+  // correct way to combine distribution data — and percentile interpolation
+  // happens once, in-process, on the final merged histogram of each group.
+  const histSum: Record<string, unknown> = {};
+  for (let i = 0; i < HIST_SLOTS; i++) histSum[`hist${i}`] = { $sum: `$hist.h${i}` };
+  const latencyGroup = {
+    count: { $sum: "$count" },
+    sumMs: { $sum: "$sumMs" },
+    maxMs: { $max: "$maxMs" },
+    ...histSum,
+  };
+  const errorCount = { errors: { $sum: "$errorCount" } };
+
+  const matchWindow = { ...envFilter, kind: "api", minute: { $gte: minuteOf(since) } };
+  const midpoint = new Date(sinceMs + span / 2);
+  const apiAggregatePromise = TelemetryMinute.aggregate([
+    { $match: matchWindow },
+    {
+      $addFields: {
+        timeBucket: { $floor: { $divide: [{ $subtract: ["$minute", since] }, bucketMs] } },
+        windowHalf: { $cond: [{ $lt: ["$minute", midpoint] }, 0, 1] },
+      },
+    },
+    {
+      $facet: {
+        endpoints: [
+          { $match: { key: { $regex: "^/" } } },
+          {
+            $group: {
+              _id: { method: "$method", route: "$key" },
+              category: { $last: "$category" },
+              ...latencyGroup,
+              ...errorCount,
+              clientErrors: { $sum: "$clientErrors" },
+              s2xx: { $sum: "$s2xx" },
+              s3xx: { $sum: "$s3xx" },
+              s4xx: { $sum: "$s4xx" },
+              s5xx: { $sum: "$s5xx" },
+              first5xxTs: { $min: "$first5xxTs" },
+              lastRequest: { $max: "$lastTs" },
+            },
+          },
+        ],
+        endpointHalves: [
+          { $match: { key: { $regex: "^/" } } },
+          {
+            $group: {
+              _id: { method: "$method", route: "$key", half: "$windowHalf" },
+              ...latencyGroup,
+            },
+          },
+        ],
+        overall: [
+          { $match: { key: { $regex: "^/" } } },
+          { $group: { _id: null, ...latencyGroup, ...errorCount } },
+        ],
+        categories: [
+          { $match: { key: { $regex: "^/" } } },
+          { $group: { _id: "$category", ...latencyGroup, ...errorCount } },
+        ],
+        userFacing: [
+          { $match: { key: { $regex: "^/" }, category: { $in: [...USER_FACING] } } },
+          { $group: { _id: null, ...latencyGroup, ...errorCount } },
+        ],
+        buckets: [
+          { $match: { key: { $regex: "^/" } } },
+          { $group: { _id: "$timeBucket", ...latencyGroup, ...errorCount } },
+        ],
+        uploads: [
+          { $match: { key: { $regex: "^upload:" } } },
+          {
+            $group: {
+              _id: null,
+              ...latencyGroup,
+              bytes: { $sum: "$bytes" },
+              opFail: { $sum: "$opFail" },
+            },
+          },
+        ],
+      },
+    },
+  ]).allowDiskUse(true).exec() as unknown as Promise<ApiFacet[]>;
+
+  // Database operation statistics roll up from the same minute documents —
+  // write-time increments already unfolded request waterfall spans into db
+  // operation buckets, so no raw-row unwind happens here at all.
+  const dbAggregatePromise = TelemetryMinute.aggregate([
+    { $match: { ...envFilter, kind: "db", minute: { $gte: minuteOf(since) } } },
+    {
+      $addFields: {
+        timeBucket: { $floor: { $divide: [{ $subtract: ["$minute", since] }, bucketMs] } },
+      },
+    },
+    {
+      $facet: {
+        ops: [
+          {
+            $group: {
+              _id: "$key",
+              ...latencyGroup,
+              errors: { $sum: "$errorCount" },
+            },
+          },
+        ],
+        overall: [
+          {
+            $group: {
+              _id: null,
+              ...latencyGroup,
+              errors: { $sum: "$errorCount" },
+              slowCount: { $sum: "$slowCount" },
+            },
+          },
+        ],
+        buckets: [{ $group: { _id: "$timeBucket", ...latencyGroup } }],
+      },
+    },
+  ]).allowDiskUse(true).exec() as unknown as Promise<DbFacet[]>;
+
+  const [apiAggRows, dbAggRows, rumSamples, healthSamples, errorGroups, lifecycleRuns] = await Promise.all([
+    apiAggregatePromise,
+    dbAggregatePromise,
     TelemetryRum.find({ ...envFilter, ts: { $gte: since } }).sort({ ts: 1 }).lean(),
     TelemetryHealth.find({ ...envFilter, ts: { $gte: since } }).sort({ ts: 1 }).lean(),
     TelemetryError.find(envFilter).sort({ last: -1 }).limit(200).lean(),
     LifecycleRun.find({}).sort({ createdAt: -1 }).limit(100).lean(),
   ]);
+  // reshape per-slot sums (hist0..histN) into one merged histogram array per row
+  const reshape = <T,>(rows: T[]): T[] => {
+    for (const row of rows || []) {
+      const r = row as Record<string, unknown>;
+      const hist: number[] = [];
+      for (let i = 0; i < HIST_SLOTS; i++) {
+        hist.push(Number(r[`hist${i}`]) || 0);
+        delete r[`hist${i}`];
+      }
+      r.hist = hist;
+    }
+    return rows || [];
+  };
+  const apiRaw = apiAggRows[0] || {
+    endpoints: [], endpointHalves: [], overall: [], categories: [], userFacing: [], buckets: [], uploads: [],
+  };
+  const dbRaw = dbAggRows[0] || { ops: [], overall: [], buckets: [] };
+  const apiAgg: ApiFacet = {
+    endpoints: reshape(apiRaw.endpoints),
+    endpointHalves: reshape(apiRaw.endpointHalves),
+    overall: reshape(apiRaw.overall),
+    categories: reshape(apiRaw.categories),
+    userFacing: reshape(apiRaw.userFacing),
+    buckets: reshape(apiRaw.buckets),
+    uploads: reshape(apiRaw.uploads),
+  };
+  const dbAgg: DbFacet = {
+    ops: reshape(dbRaw.ops),
+    overall: reshape(dbRaw.overall),
+    buckets: reshape(dbRaw.buckets),
+  };
 
   // ── API endpoint performance table ──
-  const byRoute = new Map<string, ReqDoc[]>();
-  for (const s of apiSamples) {
-    if (s.route.startsWith("upload:")) continue;
-    const key = `${s.method} ${s.route}`;
-    if (!byRoute.has(key)) byRoute.set(key, []);
-    byRoute.get(key)!.push(s);
+  const halfByEndpoint = new Map<string, Map<number, EndpointHalfAgg>>();
+  for (const row of apiAgg.endpointHalves) {
+    const key = `${row._id.method} ${row._id.route}`;
+    if (!halfByEndpoint.has(key)) halfByEndpoint.set(key, new Map());
+    halfByEndpoint.get(key)!.set(row._id.half, row);
   }
-  const endpoints = [...byRoute.entries()].map(([key, rows]) => {
-    const durs = rows.map((r) => r.durMs);
-    const st = stats(durs);
-    const errors = rows.filter((r) => r.status >= 500).length;
-    const clientErrors = rows.filter((r) => r.status >= 400 && r.status < 500).length;
-    const last = rows[rows.length - 1];
-    // trend: compare p50 of first half vs second half of the window
-    const half = Math.floor(rows.length / 2);
+  const endpoints = apiAgg.endpoints.map((row) => {
+    const key = `${row._id.method} ${row._id.route}`;
+    const st = aggStats(row);
+    // trend: compare server-computed p50 in the first and second half of the
+    // window. Each half is measured from its own raw samples; no percentile is
+    // synthesized from the whole-window percentile.
+    const halves = halfByEndpoint.get(key);
+    const first = halves?.get(0);
+    const second = halves?.get(1);
     let trend: "up" | "down" | "flat" = "flat";
-    if (rows.length >= 8) {
-      const first = stats(rows.slice(0, half).map((r) => r.durMs)).p50;
-      const second = stats(rows.slice(half).map((r) => r.durMs)).p50;
-      if (second > first * 1.3 && second - first > 50) trend = "up";
-      else if (first > second * 1.3 && first - second > 50) trend = "down";
+    if ((first?.count || 0) >= 4 && (second?.count || 0) >= 4) {
+      const firstP50 = aggStats(first).p50;
+      const secondP50 = aggStats(second).p50;
+      if (secondP50 > firstP50 * 1.3 && secondP50 - firstP50 > 50) trend = "up";
+      else if (firstP50 > secondP50 * 1.3 && firstP50 - secondP50 > 50) trend = "down";
     }
     return {
       endpoint: key, ...st,
-      errorRate: rows.length ? Math.round((errors / rows.length) * 1000) / 10 : 0,
-      clientErrorRate: rows.length ? Math.round((clientErrors / rows.length) * 1000) / 10 : 0,
-      lastRequest: last.ts, trend,
+      errorRate: row.count ? Math.round((row.errors / row.count) * 1000) / 10 : 0,
+      clientErrorRate: row.count ? Math.round((row.clientErrors / row.count) * 1000) / 10 : 0,
+      lastRequest: row.lastRequest, trend,
     };
   }).sort((a, b) => b.p95 - a.p95);
 
   // ── API totals + status distribution + time series ──
-  const plain = apiSamples.filter((s) => !s.route.startsWith("upload:"));
-  const dist = { s2xx: 0, s3xx: 0, s4xx: 0, s5xx: 0 };
-  for (const s of plain) {
-    if (s.status >= 500) dist.s5xx++;
-    else if (s.status >= 400) dist.s4xx++;
-    else if (s.status >= 300) dist.s3xx++;
-    else dist.s2xx++;
-  }
-  const apiStats = stats(plain.map((s) => s.durMs));
+  const dist = apiAgg.endpoints.reduce(
+    (a, row) => ({
+      s2xx: a.s2xx + row.s2xx,
+      s3xx: a.s3xx + row.s3xx,
+      s4xx: a.s4xx + row.s4xx,
+      s5xx: a.s5xx + row.s5xx,
+    }),
+    { s2xx: 0, s3xx: 0, s4xx: 0, s5xx: 0 }
+  );
+  const apiStats = aggStats(apiAgg.overall[0]);
+  const totalReq = apiStats.count;
+  const first5xxTs = apiAgg.endpoints.reduce<Date | null>((best, row) => {
+    if (!row.first5xxTs) return best;
+    if (!best || new Date(row.first5xxTs).getTime() < new Date(best).getTime()) return row.first5xxTs;
+    return best;
+  }, null);
   const windowMin = Math.max(1, rangeMs / 60000);
-  const rpm = Math.round((plain.length / windowMin) * 100) / 100;
+  const rpm = Math.round((totalReq / windowMin) * 100) / 100;
 
   // ── traffic composition by request category ──
+  const categoryRows = new Map(apiAgg.categories.map((row) => [row._id, row]));
   const byCategory = CATEGORIES.map((cat) => {
-    const rows = plain.filter((r) => catOf(r) === cat);
-    const errors = rows.filter((r) => r.status >= 500).length;
+    const row = categoryRows.get(cat);
+    const st = aggStats(row);
+    const errors = row?.errors || 0;
     return {
-      category: cat, ...stats(rows.map((r) => r.durMs)),
-      errors, errorRate: rows.length ? Math.round((errors / rows.length) * 1000) / 10 : 0,
+      category: cat, ...st,
+      errors,
+      errorRate: st.count ? Math.round((errors / st.count) * 1000) / 10 : 0,
     };
   }).filter((c) => c.count > 0);
-  const userRows = plain.filter((r) => USER_FACING.has(catOf(r)));
-  const userStats = stats(userRows.map((r) => r.durMs));
-  const user5xx = userRows.filter((r) => r.status >= 500).length;
-  // fixed-resolution bucket series — explicit nulls for empty buckets so the
-  // charts render honest gaps instead of implying continuity
-  const sinceMs = since.getTime();
-  // bucket index aligned to fixed grid
-  const span = now - sinceMs;
-  const bucketMs = Math.max(60_000, Math.ceil(span / 60 / 60_000) * 60_000);
-  const nBuckets = Math.ceil(span / bucketMs);
+  const userFacingRow = apiAgg.userFacing[0];
+  const userStats = aggStats(userFacingRow);
+  const user5xx = userFacingRow?.errors || 0;
+
   const latBuckets: ({ t: number; avg: number; p50: number; p95: number; count: number } | null)[] = [];
   const thrBuckets: ({ t: number; total: number; errors: number } | null)[] = [];
-  const latGrid = new Map<number, number[]>();
-  const thrGrid = new Map<number, { total: number; errors: number }>();
-  for (const r of plain) {
-    const b = Math.floor((r.ts.getTime() - sinceMs) / bucketMs);
-    if (!latGrid.has(b)) latGrid.set(b, []);
-    latGrid.get(b)!.push(r.durMs);
-    if (!thrGrid.has(b)) thrGrid.set(b, { total: 0, errors: 0 });
-    thrGrid.get(b)!.total++;
-    if (r.status >= 500) thrGrid.get(b)!.errors++;
-  }
+  const bucketByIndex = new Map(apiAgg.buckets.map((row) => [row._id, row]));
   for (let i = 0; i < nBuckets; i++) {
     const t = sinceMs + i * bucketMs;
-    const arr = latGrid.get(i);
-    latBuckets.push(arr ? { t, avg: stats(arr).avg, p50: stats(arr).p50, p95: stats(arr).p95, count: arr.length } : null);
-    const tv = thrGrid.get(i);
-    thrBuckets.push(tv ? { t, total: tv.total, errors: tv.errors } : null);
+    const row = bucketByIndex.get(i);
+    const st = aggStats(row);
+    latBuckets.push(row ? { t, avg: st.avg, p50: st.p50, p95: st.p95, count: st.count } : null);
+    thrBuckets.push(row ? { t, total: st.count, errors: row.errors } : null);
   }
   const series = thrBuckets;
   const latSeries = latBuckets;
 
   // ── database metrics ──
-  const dbStats = stats(dbSamples.map((s) => s.durMs));
-  const dbErrors = dbSamples.filter((s) => !s.ok).length;
-  const SLOW_MS = 500;
-  const slowQueries = dbSamples.filter((s) => s.durMs >= SLOW_MS);
-  const dbByOp = new Map<string, ReqDoc[]>();
-  for (const s of dbSamples) {
-    if (!dbByOp.has(s.route)) dbByOp.set(s.route, []);
-    dbByOp.get(s.route)!.push(s);
-  }
-  const dbOps = [...dbByOp.entries()].map(([op, rows]) => ({
-    op: op.replace(/^db:/, ""), ...stats(rows.map((r) => r.durMs)),
-    errors: rows.filter((r) => !r.ok).length,
+  const dbOverall = dbAgg.overall[0];
+  const dbStats = aggStats(dbOverall);
+  const dbErrors = dbOverall?.errors || 0;
+  const dbSampleCount = dbStats.count;
+  const slowCount = dbOverall?.slowCount || 0;
+  const dbOps = dbAgg.ops.map((row) => ({
+    op: row._id, ...aggStats(row), errors: row.errors,
   })).sort((a, b) => b.p95 - a.p95).slice(0, 15);
-  const dbLatGrid = new Map<number, number[]>();
-  for (const r of dbSamples) {
-    const b = Math.floor((r.ts.getTime() - sinceMs) / bucketMs);
-    if (!dbLatGrid.has(b)) dbLatGrid.set(b, []);
-    dbLatGrid.get(b)!.push(r.durMs);
-  }
+  const dbBucketByIndex = new Map(dbAgg.buckets.map((row) => [row._id, row]));
   const dbLatSeries: ({ t: number; avg: number; p50: number; p95: number; count: number } | null)[] = [];
   for (let i = 0; i < nBuckets; i++) {
-    const arr = dbLatGrid.get(i);
-    dbLatSeries.push(arr ? { t: sinceMs + i * bucketMs, avg: stats(arr).avg, p50: stats(arr).p50, p95: stats(arr).p95, count: arr.length } : null);
+    const row = dbBucketByIndex.get(i);
+    const st = aggStats(row);
+    dbLatSeries.push(row ? { t: sinceMs + i * bucketMs, avg: st.avg, p50: st.p50, p95: st.p95, count: st.count } : null);
   }
 
   // ── uploads ──
-  const uploads = apiSamples.filter((s) => s.route.startsWith("upload:"));
-  const upOk = uploads.filter((u) => u.ok);
+  // Rollups carry exact attempt and failure counters per minute; success
+  // bytes equal total bytes because failed uploads store nothing.
+  const uploadRow = apiAgg.uploads[0];
+  const uploadAttempts = uploadRow?.count || 0;
+  const uploadFailed = uploadRow?.opFail || 0;
+  const uploadSucceeded = Math.max(0, uploadAttempts - uploadFailed);
   const uploadStats = {
-    attempts: uploads.length,
-    succeeded: upOk.length,
-    failed: uploads.length - upOk.length,
-    successRate: uploads.length ? Math.round((upOk.length / uploads.length) * 1000) / 10 : null,
-    bytes: upOk.reduce((a, u) => a + (u.bytes || 0), 0),
-    ...stats(upOk.map((u) => u.durMs)),
+    attempts: uploadAttempts,
+    succeeded: uploadSucceeded,
+    failed: uploadFailed,
+    successRate: uploadAttempts ? Math.round((uploadSucceeded / uploadAttempts) * 1000) / 10 : null,
+    bytes: uploadRow?.bytes || 0,
+    ...aggStats(uploadRow),
   };
 
   // ── RUM ──
@@ -349,10 +575,11 @@ export async function getMonitoringData(rangeKey: string) {
     schedulingDelay: cls.schedulingDelay,
     consecutiveFailures: cls.consecutiveFailures,
     recentRuns: runs.slice(0, 30).map((r) => ({
-      at: r.createdAt, durationMs: r.durationMs, evaluated: r.evaluated,
+      at: r.createdAt, finishedAt: r.finishedAt || null, durationMs: r.durationMs, evaluated: r.evaluated,
       transitioned: r.transitioned, failed: r.failed, error: r.error || null, source: r.source,
     })),
     avgDurationMs: cls.avgDurationMs,
+    unfinishedRuns: cls.unfinishedRuns,
   };
 
   // ── incident detection — minimum samples, consecutive requirements, recovery ──
@@ -363,14 +590,13 @@ export async function getMonitoringData(rangeKey: string) {
   const MIN_SAMPLES = 5;
   const isProd = env === "production";
   const fivexx = dist.s5xx;
-  const totalReq = plain.length;
   if (totalReq >= MIN_SAMPLES * 4 && fivexx / totalReq > 0.05) {
     incidents.push({
       severity: fivexx / totalReq > 0.2 ? "critical" : "warning",
       service: "api", active: true,
       title: "Elevated API error rate",
       detail: `${Math.round((fivexx / totalReq) * 1000) / 10}% of ${totalReq} requests returned 5xx in window`,
-      since: plain.find((s) => s.status >= 500)?.ts || null,
+      since: first5xxTs,
     });
   }
   if (apiStats.count >= MIN_SAMPLES * 4 && apiStats.p95 > 3000) {
@@ -427,7 +653,7 @@ export async function getMonitoringData(rangeKey: string) {
       since: lastCron ? new Date(lastCron.createdAt) : null,
     });
   }
-  if (uploads.length >= 3 && uploadStats.successRate !== null && uploadStats.successRate < 70) {
+  if (uploadStats.attempts >= 3 && uploadStats.successRate !== null && uploadStats.successRate < 70) {
     incidents.push({
       severity: "warning", service: "storage", active: true,
       title: "Repeated upload failures",
@@ -507,13 +733,13 @@ export async function getMonitoringData(rangeKey: string) {
 
   // ── coverage matrix — honest accounting of what is measured vs blocked ──
   const coverage = [
-    { metric: "API request latency/volume/status", state: "instrumented", note: "all 36 route files wrapped; exact percentiles from samples" },
-    { metric: "Database query latency/volume/errors", state: "instrumented", note: "driver command monitoring, per-collection ops" },
+    { metric: "API request latency/volume/status", state: "partial", note: "API routes plus the high-traffic dynamic public-event and workspace pages are wrapped; percentiles interpolate exact merged per-minute histograms, never cross-endpoint averages" },
+    { metric: "Database query latency/volume/errors", state: "instrumented", note: "mongoose middleware; request-correlated waterfall spans plus standalone background-operation samples" },
     { metric: "Database connectivity health", state: "instrumented", note: "per-minute cron probe" },
-    { metric: "Storage reachability", state: "instrumented", note: "per-minute HEAD probe of R2 public endpoint" },
+    { metric: "Storage reachability", state: "instrumented", note: "per-minute HEAD probe plus configuration presence; does not prove write credentials" },
     { metric: "Upload success/duration/bytes", state: "instrumented", note: "storage-write timing in upload handlers" },
-    { metric: "Lifecycle engine executions", state: "instrumented", note: "every run recorded incl. no-op runs" },
-    { metric: "Core Web Vitals (real users)", state: "instrumented", note: "web-vitals beacon, 50% sampling" },
+    { metric: "Lifecycle engine executions", state: "instrumented", note: "completed runs recorded incl. no-op runs; total DB outage appears missing/stale rather than green" },
+    { metric: "Core Web Vitals (real users)", state: "instrumented", note: "web-vitals beacon, 50% default sampling" },
     { metric: "Client navigation duration", state: "instrumented", note: "click-to-paint measurement" },
     { metric: "JavaScript runtime errors", state: "instrumented", note: "window error + unhandledrejection" },
     { metric: "Error grouping/investigation", state: "instrumented", note: "fingerprinted groups, ack/resolve/regression" },
@@ -522,13 +748,15 @@ export async function getMonitoringData(rangeKey: string) {
     { metric: "External probe-independent uptime", state: "blocked", note: "complete hosting outages are invisible to in-app probes — needs an external monitor (e.g. cron-job.org pingback)" },
     { metric: "Map tile provider health", state: "partial", note: "visible only through client resource errors, no active probing" },
     { metric: "Analytics ingestion pipeline", state: "partial", note: "pageview write failures surface as API errors; no synthetic ingestion check yet" },
-    { metric: "Email/external service quotas", state: "not-monitored", note: "no email provider integrated in this app" },
+    { metric: "Gmail SMTP delivery", state: "not-monitored", note: "integrated for account/denial email; delivery and quota require the operator synthetic check or provider console" },
+    { metric: "Gemini camera-check API", state: "not-monitored", note: "generation failures surface as request errors; no automatic probe because validating generation would consume approved quota" },
   ];
 
   return {
     generatedAt: new Date(),
     env, version: APP_VERSION, region: DEPLOY_REGION,
     range: rangeKey,
+    percentileMethod: "per-minute exact latency histograms merged by addition with linear within-bin percentile interpolation; counts, rates, means and maxima are exact — percentiles are approximate within one histogram-bin width, never averaged across endpoints or buckets",
     api: {
       total: totalReq, rpm, distribution: dist, ...apiStats,
       errorRate: totalReq ? Math.round((fivexx / totalReq) * 1000) / 10 : 0,
@@ -541,10 +769,10 @@ export async function getMonitoringData(rangeKey: string) {
     },
     endpoints,
     db: {
-      ...dbStats, errors: dbErrors, slowCount: slowQueries.length,
-      errorRate: dbSamples.length ? Math.round((dbErrors / dbSamples.length) * 1000) / 10 : 0,
+      ...dbStats, errors: dbErrors, slowCount,
+      errorRate: dbSampleCount ? Math.round((dbErrors / dbSampleCount) * 1000) / 10 : 0,
       ops: dbOps, latencySeries: dbLatSeries,
-      qpm: Math.round((dbSamples.length / windowMin) * 100) / 100,
+      qpm: Math.round((dbSampleCount / windowMin) * 100) / 100,
     },
     uploads: uploadStats,
     rum: {

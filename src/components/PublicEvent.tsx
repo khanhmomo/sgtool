@@ -333,7 +333,7 @@ export default function PublicEvent({ event, files }: { event: EventDTO; files: 
             {!/hyrox|indoor/i.test(event.type) && (
               <button
                 onClick={() => setGpxOpen(true)}
-                title="Send your live GPS location for an assigned spot"
+                title="Send a one-shot GPS location for an assigned spot"
                 className="inline-flex items-center gap-1.5 rounded-md bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 lg:px-4 lg:py-2.5 lg:text-sm"
               >
                 <MapPin size={14} /> Send GPX

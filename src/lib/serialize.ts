@@ -1,4 +1,5 @@
 import type { EventDTO, FileDTO, TemplateDTO, UserDTO } from "@/types";
+import { hyroxDayKey, stripTacticScopeMeta, tacticDayKey, withTacticScopeMeta } from "./tactic-meta";
 
 function j<T>(x: T): T {
   return JSON.parse(JSON.stringify(x));
@@ -14,10 +15,17 @@ const EMPTY_HOTEL = {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function serializeEvent(doc: any): EventDTO {
+export function serializeEvent(doc: any, opts: { includeCourse?: boolean } = {}): EventDTO {
+  const includeCourse = opts.includeCourse !== false;
   const e = j(doc.toObject ? doc.toObject() : doc);
+  const eventId = String(e._id);
+  const hyroxDays = Array.isArray(e.hyrox)
+    ? e.hyrox
+    : e.hyrox && typeof e.hyrox === "object"
+      ? [{ date: e.date || "", tactic: e.hyrox }]
+      : [];
   return {
-    id: String(e._id),
+    id: eventId,
     ownerId: String(e.ownerId),
     ownerAcronym: e.ownerAcronym || "",
     teamLeaders: (e.teamLeaders || []).map((t: unknown) => (t && typeof t === "object" && "_id" in t ? String((t as { _id: unknown })._id) : String(t))),
@@ -67,14 +75,20 @@ export function serializeEvent(doc: any): EventDTO {
     preSpots: e.preSpots || [],
     tactic: e.tactic || [],
     tacticPublished: !!e.tacticPublished,
-    tacticDays: e.tacticDays || [],
+    tacticDays: (e.tacticDays || []).map((d: Record<string, unknown>) =>
+      withTacticScopeMeta(eventId, "tactic-day", tacticDayKey(d), d)
+    ),
     tacticManaged: !!e.tacticManaged,
-    hyrox: Array.isArray(e.hyrox)
-      ? e.hyrox
-      : e.hyrox && typeof e.hyrox === "object"
-        ? [{ date: e.date || "", tactic: e.hyrox }]
-        : [],
-    course: e.course || null,
+    tacticVersion: Number(e.tacticVersion || 0),
+    tacticWriter: e.tacticWriter || "",
+    tacticMutationId: e.tacticMutationId || "",
+    hyrox: hyroxDays.map((d: Record<string, unknown>) =>
+      withTacticScopeMeta(eventId, "hyrox-day", hyroxDayKey(d), d)
+    ),
+    course: includeCourse ? e.course || null : null,
+    courseOmitted: !includeCourse && !!e.course,
+    courseUpdatedAt: e.course?.updatedAt || "",
+    courseFileName: e.course?.fileName || "",
     documents: e.documents || [],
     checklist: e.checklist || [],
     cameraCheck: e.cameraCheck || {},
@@ -135,6 +149,10 @@ export function serializeUser(doc: any): UserDTO {
   };
 }
 
+function stripPublicTacticMeta<T>(value: T): T {
+  return stripTacticScopeMeta(value);
+}
+
 /**
  * Public-share serialization — the share link IS the access control for the
  * photographer page, but that is no reason to ship internal data in the RSC
@@ -147,8 +165,26 @@ export function serializeUser(doc: any): UserDTO {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function serializePublicEvent(doc: any): EventDTO {
   const full = serializeEvent(doc);
-  return {
+  const eventStart = (full.date || "").slice(0, 10);
+  const eventEnd = (full.endDate || "").slice(0, 10);
+  // Publication is a server-side authorization boundary, not merely a display
+  // preference. The client still performs the same filtering for rendering, but
+  // unpublished working copies must never be present in the HTML/RSC payload.
+  const publicEvent: EventDTO = {
     ...full,
+    tactic: full.tacticPublished ? full.tactic || [] : [],
+    tacticDays: (full.tacticDays || []).filter((d) => d.published).map((d) => stripPublicTacticMeta(d)),
+    hyrox: (full.hyrox || [])
+      .filter((d) => d.published && (!eventStart || (d.date >= eventStart && (!eventEnd || d.date <= eventEnd))))
+      .map((d) => {
+        const stripped = stripPublicTacticMeta(d);
+        // The daily jumper pool is a TL planning constraint, not photographer-facing
+        // tactic content. Persisted cover/LS assignments remain untouched.
+        delete stripped.jumpers;
+        return stripped;
+      }),
+    // KMZ import candidates are TL working data until promoted to positions.
+    preSpots: [],
     // ownership / lifecycle internals — never public
     ownerId: "",
     teamLeaders: [],
@@ -170,4 +206,8 @@ export function serializePublicEvent(doc: any): EventDTO {
     // photographer emails stripped — everything else the public page renders stays
     photographers: (full.photographers || []).map((p) => ({ ...p, email: "" })),
   };
+  delete publicEvent.tacticVersion;
+  delete publicEvent.tacticWriter;
+  delete publicEvent.tacticMutationId;
+  return publicEvent;
 }

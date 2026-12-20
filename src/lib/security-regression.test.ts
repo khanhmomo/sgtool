@@ -3,6 +3,7 @@ import { isShortMapLink } from "./coords";
 import { localMidnightUtcMs, tzOffsetMs, addDaysYmd } from "./tz";
 import { zonedMidnightUtcMs } from "./lifecycle";
 import { rateLimit } from "./rate-limit";
+import { serializePublicEvent } from "./serialize";
 
 describe("isShortMapLink — exact-host matching (SSRF regression)", () => {
   it("accepts genuine Google short links", () => {
@@ -68,5 +69,58 @@ describe("rateLimit — fixed window behavior", () => {
     const key = "t3:" + Math.random();
     expect(rateLimit(key, 1, -1)).toBe(true); // negative window = already expired
     expect(rateLimit(key, 1, -1)).toBe(true); // window expired → resets
+  });
+});
+
+
+describe("serializePublicEvent — publication is enforced server-side", () => {
+  it("omits unpublished outdoor/HYROX tactic content and TL-only pre-spots", () => {
+    const dto = serializePublicEvent({
+      _id: "64b64c000000000000000001",
+      ownerId: "64b64c000000000000000002",
+      ownerAcronym: "OWN",
+      name: "Publication boundary fixture",
+      type: "Triathlon",
+      date: "2026-06-20",
+      endDate: "2026-06-21",
+      tacticPublished: false,
+      tactic: [{ id: "legacy-unpublished-row", spot: "SP99", photographer: "ZZ" }],
+      tacticDays: [
+        { date: "2026-06-20", published: false, rows: [{ id: "outdoor-unpublished-row", spot: "SP01", photographer: "AA" }] },
+        { date: "2026-06-21", published: true, rows: [{ id: "outdoor-published-row", spot: "SP02", photographer: "BB" }] },
+      ],
+      hyrox: [
+        { date: "2026-06-20", published: false, jumpers: ["AA"], tactic: { shifts: [] } },
+        { date: "2026-06-21", published: true, jumpers: ["AA"], tactic: { shifts: [] } },
+        { date: "2026-06-22", published: true, jumpers: ["AA"], tactic: { shifts: [] } },
+      ],
+      preSpots: [{ id: "internal-pre-spot", name: "Unpromoted KMZ candidate" }],
+      photographers: [],
+      positions: [],
+    });
+    expect(dto.tactic).toEqual([]);
+    expect(dto.tacticDays.map((d) => d.date)).toEqual(["2026-06-21"]);
+    expect(dto.hyrox.map((d) => d.date)).toEqual(["2026-06-21"]);
+    expect(dto.preSpots).toEqual([]);
+    expect(Object.prototype.hasOwnProperty.call(dto.hyrox[0], "jumpers")).toBe(false);
+    const json = JSON.stringify(dto);
+    expect(json).not.toContain("outdoor-unpublished-row");
+    expect(json).not.toContain("legacy-unpublished-row");
+    expect(json).not.toContain("internal-pre-spot");
+    expect(json).toContain("outdoor-published-row");
+  });
+
+  it("retains an explicitly published legacy flat tactic", () => {
+    const dto = serializePublicEvent({
+      _id: "64b64c000000000000000003",
+      ownerId: "64b64c000000000000000002",
+      date: "2026-06-20",
+      tacticPublished: true,
+      tactic: [{ id: "legacy-published-row", spot: "SP01", photographer: "AA" }],
+      tacticDays: [],
+      photographers: [],
+      positions: [],
+    });
+    expect(JSON.stringify(dto.tactic)).toContain("legacy-published-row");
   });
 });

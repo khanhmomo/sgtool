@@ -46,7 +46,7 @@ async function DELETE_handler(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "File not found" }, { status: 404 });
   }
 
-  // Best-effort removal of the stored object (R2 / blob / local)
+  // Best-effort removal of the stored object (R2 / local dev disk)
   try {
     const { removeStoredObject } = await import("@/lib/files");
     await removeStoredObject(doc.url);

@@ -239,4 +239,53 @@ describe("readiness — applicability and honesty", () => {
     expect(r.targetStatus).toBe("planning");
     expect(r.readiness.blockingUnmet.map((x) => x.key)).toContain("tactic_published");
   });
+
+  it("fitness indoor uses its row/day tactic while remaining exempt from outdoor advisories", () => {
+    const indoor = ev({
+      type: "Fitness Indoor", course: null, positions: [], tacticPublished: false,
+      tacticDays: [{ date: "2026-06-20", rows: [{ photographer: "XY" }], published: true }],
+    });
+    const reqs = readinessChecklist(indoor);
+    expect(reqs.find((r) => r.key === "positions")!.met).toBe(true);
+    expect(reqs.find((r) => r.key === "tactic_published")!.met).toBe(true);
+    expect(reqs.find((r) => r.key === "course")!.applicable).toBe(false);
+    expect(reqs.find((r) => r.key === "gpx_positions")!.applicable).toBe(false);
+  });
+
+  it("outdoor category rows count toward the same staffing requirement", () => {
+    const r = readinessChecklist(ev({
+      tacticDays: [{
+        date: "2026-06-20",
+        rows: [{ photographer: "XY" }],
+        categories: [{ rows: [{ photographer: "" }] }],
+        published: true,
+      }],
+    }));
+    const positions = r.find((x) => x.key === "positions")!;
+    expect(positions.met).toBe(false);
+    expect(positions.detail).toBe("1 of 2 positions unstaffed");
+  });
+
+  it("legacy flat outdoor tactics count as real staffing rows without double-counting seeded days", () => {
+    const legacy = readinessChecklist(ev({
+      tacticDays: [],
+      tactic: [{ photographer: "XY" }, { photographer: "" }],
+    }));
+    expect(legacy.find((x) => x.key === "positions")!.detail).toBe("1 of 2 positions unstaffed");
+
+    const seeded = readinessChecklist(ev({
+      tacticDays: [{ date: "2026-06-20", rows: [{ photographer: "XY" }], published: true }],
+      tactic: [{ photographer: "" }, { photographer: "" }],
+    }));
+    expect(seeded.find((x) => x.key === "positions")!.detail).toBe("All 1 positions staffed");
+  });
+
+  it("a fully staffed legacy flat tactic can satisfy readiness when published", () => {
+    const r = evaluateLifecycle(ev({
+      tacticDays: [],
+      tacticPublished: true,
+      tactic: [{ photographer: "XY" }],
+    }), at("2026-06-01T00:00:00Z"));
+    expect(r.targetStatus).toBe("ready");
+  });
 });

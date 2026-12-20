@@ -4,6 +4,7 @@ import { Event } from "@/lib/models";
 import { serializeEvent } from "@/lib/serialize";
 import { requireUser } from "@/auth";
 import { renderToBuffer } from "@react-pdf/renderer";
+import { pdfCacheKey, renderPdfCached } from "@/lib/pdf-cache";
 import { TacticPdf } from "@/lib/tactic-pdf";
 import { withTelemetry } from "@/lib/api-telemetry";
 
@@ -33,7 +34,8 @@ async function GET_handler(req: Request, ctx: { params: Promise<{ id: string }> 
     dayNum = inRange.indexOf(date) + 1;
   }
 
-  const buf = await renderToBuffer(TacticPdf({ event: serializeEvent(event), onlyDate: date || undefined, dayNum: dayNum || undefined }));
+  const pdfInput = { event: serializeEvent(event), onlyDate: date || undefined, dayNum: dayNum || undefined };
+  const buf = await renderPdfCached(pdfCacheKey("tactic", pdfInput), () => renderToBuffer(TacticPdf(pdfInput)));
   const base = String(event.name || "tactic").replace(/[^\w\- ]+/g, "").trim() || "tactic";
   const fname = `${base}${date ? `-${dayNum ? `DAY-${dayNum}` : date}` : ""}-tactic.pdf`;
   return new Response(new Uint8Array(buf), {

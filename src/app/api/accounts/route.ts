@@ -6,6 +6,7 @@ import { User } from "@/lib/models";
 import { requireAdmin } from "@/auth";
 import { serializeUser } from "@/lib/serialize";
 import { sendWelcomeEmail } from "@/lib/mail";
+import { appBaseUrl } from "@/lib/app-url";
 import { withTelemetry } from "@/lib/api-telemetry";
 
 const createSchema = z.object({
@@ -76,10 +77,7 @@ async function POST_handler(req: Request) {
   let emailSent = true;
   let emailError = "";
   try {
-    const base =
-      process.env.AUTH_URL ||
-      (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined) ||
-      `${req.headers.get("x-forwarded-proto") || "http"}://${req.headers.get("host") || "sgtool.ktprod.com"}`;
+    const base = appBaseUrl(req);
     await sendWelcomeEmail({
       name,
       acronym: acronym.toUpperCase(),

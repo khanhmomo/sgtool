@@ -40,7 +40,7 @@ async function GET_handler(req: Request) {
       eventId: r.eventId || null,
     })),
     note: rows.length === 0
-      ? "no recorded samples — either no traffic or the sampling rate missed this endpoint in the window"
+      ? "no recorded samples — either no traffic, or routine fast rows were beyond the per-minute diagnostic cap in the window (errors and slow rows are always kept)"
       : rows.some((r) => !(r as { spans?: unknown[] }).spans?.length)
         ? "span capture was added recently — older samples carry no waterfall data"
         : null,

@@ -1,87 +1,85 @@
 # Architecture
 
-## Overview
+This is the current technical map of the repository. Operational configuration, cron recovery, retention activation, monitoring boundaries and backup/restore procedures are maintained in `docs/operations.md`; this document does not duplicate that runbook.
 
-Single Next.js (App Router) application. Server components render the shells;
-interactive surfaces are client components talking to REST routes under
-`src/app/api`. MongoDB (Mongoose) is the only database — including telemetry,
-audit logs, and error groups. File binaries live in Cloudflare R2
-(`src/lib/storage.ts`); metadata in the `filedocs` collection. Local dev falls
-back to `public/uploads` when R2 env vars are unset.
+## Application shape
+
+SGTool is one Next.js App Router application written in TypeScript. Server components render authenticated shells and public pages; client components call REST routes under `src/app/api`. MongoDB through Mongoose is the system of record. Cloudflare R2 stores uploaded file and camera-check binaries in production; metadata is stored in MongoDB. Local development may use the bounded `public/uploads` fallback, but production fails closed when R2 is incomplete.
 
 ```
-Browser ──► server components / API routes ──► MongoDB
-                                   └────────► R2 (files, camera-check photos)
-API routes are wrapped in withTelemetry() — see docs/monitoring.md.
+Browser ──► Next.js server/client components ──► API routes ──► MongoDB
+                                                   └──────────► R2 object storage
+                                                   └──────────► Gemini / Gmail where configured
 ```
 
-## Authentication & authorization
+`src/proxy.ts` only handles the legacy-host redirect. Authentication is enforced in the Node runtime: `(app)/layout.tsx` redirects unauthenticated users, and every API route performs its own authorization check. `/e/[slug]` and `/api/public/*` are intentionally public capability surfaces keyed by the unguessable event share slug.
 
-Auth.js credentials provider, JWT sessions (`src/auth.ts`,
-`src/auth.config.ts`). `src/proxy.ts` protects `(app)` routes; `/e/[slug]` and
-`/api/public/*` are intentionally public. Event access is owner-or-co-leader:
-`ownerId` plus the `teamLeaders` array, enforced per query in every event API
-route. Admin routes check `role: "admin"`. JWT revocation is backed by
-`src/lib/auth-cache.ts` (short-cached user lookups — password changes and
-disabling take effect within seconds without a database hit per request).
+## Identity and authorization
 
-## Data model (`src/lib/models.ts`)
+Auth.js credentials authentication uses JWT sessions (`src/auth.ts`, `src/auth.config.ts`). The JWT establishes identity, while `requireUser()` revalidates active state, role, acronym and forced-password state through the short-lived database-backed cache in `src/lib/auth-cache.ts`. This bounds normal revocation latency without trusting mutable authorization facts embedded in the token.
 
-- **users** — team leaders; acronym is the operational identity used in
-  tactics, camera checks, and GPS check-ins.
-- **events** — one document per event with embedded sub-content (roster,
-  positions, tactic days, HYROX days, checklist, course legs, location logs).
-  Embedded arrays use client-generated ids so PATCH routes can replace whole
-  arrays without `_id` bookkeeping. Type (`outdoor | hyrox | fitness-indoor`)
-  decides which tactic structure the editor uses; switching type keeps data
-  but changes interpretation.
-- **templates** — bookshelf items (briefing, checklist, HYROX breaks).
-- **filedocs** — file metadata; binaries in R2.
-- **camerachecksubmissions** — photographer clock-sync submissions.
-- Telemetry/audit collections: pageviews, activitylogs, apperrors,
-  lifecycleruns + telemetry* — all TTL-bounded (see docs/monitoring.md).
+Event access is owner-or-co-leader unless a route explicitly allows admin access: `ownerId` plus the `teamLeaders` array is part of the database query, not only a UI rule. Public DTOs are built separately in `src/lib/serialize.ts`; TL-only revision metadata, operational notes, hidden files, private location evidence and editor concurrency fields must not be added to public serializers.
 
-## Event workspace editing model
+## Core data model
 
-`PATCH /api/events/[id]` is whitelist-based: only mutable top-level fields are
-updatable. Clients autosave about a second after the last keystroke
-(`src/components/workspace/autosave.ts`). Concurrent co-leader editing
-merges at the granularity of the sent fields — last write wins per field; the
-workspace re-fetches on a poll interval and focuses conflict surface on the
-same field rather than whole documents. Lifecycle-relevant PATCHes trigger an
-immediate lifecycle reevaluation inline.
+`src/lib/models.ts` defines the persisted collections:
 
-## Course & position analysis
+- **users** — team leaders/admins. The acronym is the operational identity used in rosters, assignments, camera checks and one-shot GPX labels.
+- **events** — one document per event with embedded venue/hotel data, roster, positions, course geometry, outdoor/Fitness Indoor tactic days, HYROX day plans, checklist, schedule, contacts and one-shot `locationLogs`. Event civil dates remain `YYYY-MM-DD` strings; schedule times remain literal strings.
+- **tacticrevisions** — private, compressed, scoped before-state checkpoints for tactic recovery. They are not a public edit feed.
+- **tacticwritelocks** — short-lived cross-instance serialization for protected tactic writes.
+- **operationalnotes** — private day-scoped notes, issues and confirmations with author/server time and idempotent creation.
+- **camerachecksubmissions** — photographer camera-check evidence, validation result and TL review state. Photo binaries are objects, not database blobs.
+- **filedocs** — file metadata, category, visibility flag and object URL.
+- **templates / preferences** — Bookshelf templates and curated public example references.
+- **activitylogs, lifecycleruns, pageviews, telemetry*, incident*** — bounded operational audit, lifecycle, traffic and monitoring data.
 
-GPX upload parses tracks into course legs (`src/lib/gpx.ts`); KMZ import
-extracts pinned spots. `analyzePosition()` (`src/lib/geo.ts`) matches a
-photographer position against every track point within a distance threshold
-and returns all candidates — on loop courses one physical spot corresponds to
-multiple race distances, and the UI surfaces each match. The same analysis
-classifies incoming photographer GPS check-ins (Send GPX) as on/off course.
-Times and dates are fixed to the event, never the viewer — see the date
-handling rules in `AGENTS.md`.
+Embedded arrays use stable client-generated IDs where rows, positions or scopes need durable references. This is especially important for Tactic Intelligence navigation, restoration comparison and GPX position matching.
 
-## Camera check
+## Event workspace and collaboration
 
-Photographers photograph a live clock screen (event timezone, rotating
-five-character challenge code) with the camera being checked, plus the
-camera's playback and settings screens. Submissions go through Gemini
-validation (`src/lib/camera-check-ai.ts`): passing checks auto-accept, clear
-failures auto-deny with reasons, ambiguous results queue for team-leader
-review. The challenge code makes screenshots-of-screenshots impractical.
-Test harnesses (`/camera-check-test`) are gated behind
-`src/lib/dev-tools.ts` because they burn real AI quota.
+`PATCH /api/events/[id]` is whitelist-based. Ordinary event fields autosave through the workspace queue; large embedded course geometry is omitted from routine event responses after the initial/loading decision and fetched through the course endpoint when Course & Positions is opened. Workspace polling first uses a cheap revision probe and refetches the full event only when the server revision changes.
 
-## Event lifecycle
+Protected tactic writes are different from ordinary field autosave. `src/lib/tactic-write.ts` serializes them with a short database lock, validates scoped base versions and mutation IDs, preserves independent scopes, rejects stale same-scope writes with `409`, and commits bounded before-state checkpoints in the same recoverable protocol. Legacy flat tactics, outdoor `tacticDays` and HYROX day plans have scoped version metadata. Client lineage in `useLiveState.ts` keeps clean remote updates live while preserving dirty local scopes so a real conflict cannot become silent overwrite permission.
 
-Automatic status engine (`planning → ready → live → completed`) driven by a
-per-minute cron and inline reevaluation. Full rules, timezone doctrine,
-manual-override semantics, and migration path: `docs/lifecycle.md`.
+Restore, duplication and rotation generation are explicit server-side writes rather than client-side array replacement. They use version reconciliation/idempotency appropriate to the operation and never copy or mutate live operational evidence unintentionally.
 
-## Design system
+## Lifecycle and readiness
 
-Tokens in `src/lib/design.ts` (sports, statuses, file categories) and
-`globals.css`; shared primitives in `src/components/ui.tsx` — including
-`AnchoredPopover`, the portal-based popover used wherever a dropdown could be
-clipped by scroll containers.
+`src/lib/lifecycle.ts` is the single source for readiness requirements and target status. Blocking readiness gates the pre-event `ready` state; course/GPX/location advisories do not block. The lifecycle engine uses trusted server time and event-local civil midnights. Timezone resolution is conservative: invalid schedules or uncertain coordinates preserve state and expose an explicit flag instead of guessing.
+
+Automatic writes are conditional and idempotent. A deliberate human status change pins manual mode; legacy documents without lifecycle mode are treated conservatively as manual/protected until reviewed. The scheduled cron is a fallback and reconciliation mechanism; lifecycle-relevant application writes also trigger immediate evaluation. Operational recovery details are in `docs/operations.md`.
+
+## Tactic features
+
+Outdoor and Fitness Indoor tactics use row/day scopes with optional categories. HYROX uses event-day, shift and station structures, including cover, LS, break and switch data where applicable. Publication is scope-aware and controls what the public serializer may emit.
+
+Tactic revision history is private and scoped. Snapshots represent before-states; comparison is derived from stable row/cell identity where possible. Retention is event-relative and activation-gated as documented in the operations runbook.
+
+Tactic Intelligence in `src/lib/tactic-issues.ts` is deterministic and advisory. It reports unknown acronyms, unstaffed rows, valid timing overlaps, zero-length/invalid windows, verified lens mismatches, unmanned required HYROX stations and same-shift duplicates. Missing evidence remains unknown; checks never mutate assignments or block publication by themselves.
+
+HYROX rotation generation in `src/lib/hyrox-rotation.ts` produces a deterministic review proposal. Exact coverage, eligibility, availability, locks and jumper exclusions are constraints; preferences influence the proposal without overriding hard facts. Preview does not write. Apply is a separate validated write that preserves non-generated structures and publication flags.
+
+The daily jumper pool is day-scoped TL planning data stored as `jumpers` on each HYROX day scope. The editor panel and the rotation generator share this single authoritative store: generator edits remain unapplied proposal state until Apply writes them atomically with the generated tactic, and the editor adopts the applied server scopes through the same scoped-merge path as any save echo. Jumpers stay normal roster members — manual cover and LS assignments are unaffected, existing primary assignments are never removed silently, and the public serializer strips the pool because it is not photographer-facing content.
+
+## Course, positions and Send GPX
+
+GPX/KMZ import and course geometry live in the outdoor Course & Positions workflow. Position analysis uses geographic distance and course geometry; straight-line offsets are never represented as road distance, travel time or continuous tracking.
+
+Send GPX is a one-shot public submission workflow for outdoor events. After acronym identification, the server resolves the relevant event-zone day, derives the photographer's individual ordered assignment sequence from published tactic rows, filters by hand-camera/LS eligibility, and matches only assigned positions using planned coordinates, accuracy, straight-line distance and conservative ambiguity rules. Ambiguity requires explicit confirmation; insufficient evidence fails without a write. Historical labels and assignment day/submission timestamp metadata are preserved as separate facts.
+
+## Camera check and email
+
+The public camera-check flow stores photos first, then validates them with Gemini synchronously enough for immediate photographer feedback. Fully clean submissions can auto-accept, clear failures can auto-deny with on-screen correction instructions, and ambiguous cases remain pending for TL review. TLs can accept, deny or revoke. A denial email is sent only when denying a submission that had previously been accepted; email failure does not roll back the review mutation.
+
+## Files and public sharing
+
+File uploads validate extension and content type together and store canonical safe MIME types. Hidden files are server-filtered from public event data. The share slug is a capability: enable/rotate/revoke are owner-only actions. Published tactic scopes and visible files are the only tactic/file content eligible for the public photographer page.
+
+## Observability
+
+API routes use `withTelemetry()`; dynamic server-rendered event pages use `withPageTelemetry()` so their auth/data-loading phase is measured as a logical request. Request-scoped database operations are embedded as bounded waterfall spans in the parent telemetry sample rather than duplicated as independent rows. Standalone database rows remain only for uncorrelated cron/background work or rare waterfall overflow, so telemetry write volume stays close to one request sample per measured request while preserving visibility into unattributed database activity. Database probes, lifecycle runs, RUM and error groups are stored in bounded MongoDB telemetry collections. Telemetry is best-effort and must never break user-facing writes. System & Analytics aggregates pre-computed per-minute rollup documents (`telemetryminutes`: exact counters, sums/maxima and mergeable fixed-width latency histograms written incrementally at flush time and repaired by epoch-fenced cron reconciliation) rather than scanning raw telemetry, so dashboard cost is proportional to minutes × route cardinality instead of request volume. Raw rows are the unsampled durable source of truth inside their retention window — written before their derivative increments with majority write concern — and are retained for incident drilldown; exact aggregates always come from rollups, which reconciliation recomputes only inside the raw retention window so expired raw truth can never corrupt derivative history. Dashboard reads are served through a shared MongoDB-backed cache with a computing lease so multiple instances never duplicate aggregation work. Monitoring privacy rules, known blind spots, rate-limit boundaries and operator interpretation are documented in `docs/operations.md`.
+
+## Design system and responsive constraints
+
+Shared primitives live in `src/components/ui.tsx`, design tokens in `src/lib/design.ts` and global styles in `src/app/globals.css`. The protected photographer page and approved admin/Command Center layouts have strict regression constraints in `AGENTS.md` and `docs/UI-SPEC.md`. Mobile TLWorkspace adaptations must use breakpoint-specific classes without changing desktop behavior.

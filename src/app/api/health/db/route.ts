@@ -18,7 +18,7 @@ async function GET_handler(req: Request) {
   }
   const uri = process.env.MONGODB_URI || "";
   if (!uri) {
-    return NextResponse.json({ ok: false, stage: "config", error: "MONGODB_URI is not set" });
+    return NextResponse.json({ ok: false, stage: "config", error: "MONGODB_URI is not set" }, { status: 503 });
   }
   const started = Date.now();
   let conn: Connection | null = null;
@@ -44,7 +44,7 @@ async function GET_handler(req: Request) {
       stage: "connect",
       ms: Date.now() - started,
       error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
-    });
+    }, { status: 503 });
   } finally {
     if (conn) await conn.close().catch(() => {});
   }
