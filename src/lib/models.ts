@@ -107,6 +107,7 @@ const EventSchema = new Schema(
     tacticHistoryRetentionExpiresAt: { type: Date, default: null },
     tacticHistoryPurgedAt: { type: Date, default: null },
     hyrox: { type: Schema.Types.Mixed, default: null },
+    hyroxWorkload: { type: Schema.Types.Mixed, default: null },
     course: { type: Schema.Types.Mixed, default: null },
     documents: { type: [Schema.Types.Mixed], default: [] },
     checklist: { type: [Schema.Types.Mixed], default: [] },

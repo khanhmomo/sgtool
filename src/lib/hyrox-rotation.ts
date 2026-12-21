@@ -8,7 +8,7 @@
  * break windows, switch groups, notes and publication state are facts outside
  * the generated decision surface and are preserved verbatim.
  */
-import type { EventDTO, HyroxDayPlan, HyroxStationPlan, Photographer } from "@/types";
+import type { EventDTO, HyroxDayPlan, HyroxStationPlan, HyroxWorkloadConfig, Photographer } from "@/types";
 import { dateRangeYmd } from "@/lib/utils";
 import { isExternalHyroxStation } from "@/lib/hyrox-analysis";
 import {
@@ -20,6 +20,12 @@ import {
 } from "@/lib/hyrox-stations";
 import { hasFlash, lensRanges, stationFit, type Fit } from "@/lib/hyrox-station-fit";
 import { canon, canonScopeContent, stripTacticScopeMeta, withTacticScopeMeta } from "@/lib/tactic-meta";
+import {
+  calculateHyroxWorkload,
+  createHyroxWorkloadResolver,
+  normalizeHyroxWorkloadConfig,
+  type HyroxWorkloadAnalysisResult,
+} from "@/lib/hyrox-workload";
 
 export interface RotationScopeDay {
   date: string; // YYYY-MM-DD
@@ -76,7 +82,14 @@ export interface RotationOptions {
   avoidConsecutiveDays: boolean;
   avoidSameDayRepeats: boolean;
   avoidSeparateRepeats: boolean;
+  /** Legacy umbrella workload preference retained for SG-10 compatibility. */
   balanceWorkload: boolean;
+  /** SG-19 separate net-time fairness preference. */
+  balanceWorkingHours?: boolean;
+  /** SG-19 separate difficulty-weighted fairness preference. */
+  balanceWeightedWorkload?: boolean;
+  /** SG-19 soft preference against difficult-station sequences. */
+  avoidHardStationSequences?: boolean;
   preferEquipmentFit: boolean;
   preserveExisting: boolean;
 }
@@ -92,6 +105,8 @@ export interface RotationConfig {
   jumpers?: RotationJumperConfig[];
   locks: RotationLock[];
   options: RotationOptions;
+  /** Event-specific private timing, difficulty and break-planning input. */
+  workload?: HyroxWorkloadConfig;
 }
 
 export interface RotationProblem {
@@ -136,6 +151,19 @@ export interface RotationUnitSummary {
   created: boolean;
 }
 
+export interface RotationOptimizationSummary {
+  strategy: "bounded-deterministic-refinement";
+  evaluations: number;
+  acceptedChanges: number;
+  budgetExhausted: boolean;
+  beforeNetSpreadMinutes: number | null;
+  afterNetSpreadMinutes: number | null;
+  beforeWeightedSpreadCentiminutes: number | null;
+  afterWeightedSpreadCentiminutes: number | null;
+  /** Honest local-search outcome; never a claim of a proven global optimum. */
+  note: string;
+}
+
 export interface RotationSummary {
   selectedDays: number;
   selectedUnits: number;
@@ -149,6 +177,8 @@ export interface RotationSummary {
   jumperChanges: { date: string; before: string[]; after: string[] }[];
   units: RotationUnitSummary[];
   workload: RotationWorkloadRow[];
+  workloadIntelligence?: HyroxWorkloadAnalysisResult;
+  optimization?: RotationOptimizationSummary;
   soft: {
     sameDayStationRepeats: number;
     consecutiveDayStationRepeats: number;
@@ -172,7 +202,7 @@ export interface RotationGeneration {
   resultFingerprint: string;
 }
 
-export type RotationEvent = Pick<EventDTO, "id" | "type" | "date" | "endDate" | "photographers" | "hyrox">;
+export type RotationEvent = Pick<EventDTO, "id" | "type" | "date" | "endDate" | "photographers" | "hyrox" | "hyroxWorkload">;
 
 const MAX_EVENT_DAYS = 60;
 const MAX_SHIFT_INDEX = 1; // HYROX operationally has at most two shifts per day.
@@ -241,7 +271,7 @@ function sortedUniqueNumbers(values: unknown, max: number): number[] {
 /** Canonical config ordering — semantically irrelevant client array ordering
     must not change fingerprints or deterministic output. Photographer tie-break
     order still comes from the event roster, not from this sorted config. */
-export function canonicalRotationConfig(config: RotationConfig): RotationConfig {
+export function canonicalRotationConfig(config: RotationConfig, workloadFallback?: unknown): RotationConfig {
   return {
     scope: (config.scope || [])
       .map((d) => ({
@@ -289,9 +319,13 @@ export function canonicalRotationConfig(config: RotationConfig): RotationConfig 
       avoidSameDayRepeats: !!config.options?.avoidSameDayRepeats,
       avoidSeparateRepeats: !!config.options?.avoidSeparateRepeats,
       balanceWorkload: !!config.options?.balanceWorkload,
+      balanceWorkingHours: config.options?.balanceWorkingHours ?? !!config.options?.balanceWorkload,
+      balanceWeightedWorkload: config.options?.balanceWeightedWorkload ?? !!config.options?.balanceWorkload,
+      avoidHardStationSequences: config.options?.avoidHardStationSequences ?? true,
       preferEquipmentFit: !!config.options?.preferEquipmentFit,
       preserveExisting: !!config.options?.preserveExisting,
     },
+    workload: normalizeHyroxWorkloadConfig(config.workload === undefined ? workloadFallback : config.workload),
   };
 }
 
@@ -332,7 +366,7 @@ function stationPlanAt(shift: HyroxStationPlan[], stations: string[], stationInd
 }
 
 function prepareRotation(event: RotationEvent, rawConfig: RotationConfig): Prepared {
-  const config = canonicalRotationConfig(rawConfig);
+  const config = canonicalRotationConfig(rawConfig, event.hyroxWorkload);
   const problems: RotationProblem[] = [];
   const stations = hyroxStationsForType(event.type);
   const shootingIndexes = stations
@@ -869,14 +903,45 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     else delete day.jumpers;
   }
 
+  // The shared SG-19 workload resolver supplies deterministic station/shift
+  // timing estimates to the optimizer. It is the same calculation vocabulary
+  // used by Review and HYROX Analysis; only the assignment search itself is
+  // specific to generation.
+  const workloadEvent = { ...event, hyrox: workingDays };
+  const workloadResolver = createHyroxWorkloadResolver(workloadEvent, config.workload);
+  const estimateAssignment = (date: string, shift: number, stationIndex: number) =>
+    workloadResolver.assignment(date, shift, stationIndex, stations[stationIndex]);
+  const hardStationCache = new Map<number, boolean>();
+  const isHardStation = (stationIndex: number) => {
+    if (!hardStationCache.has(stationIndex)) {
+      const difficulty = workloadResolver.difficultyFor(stations[stationIndex], stationIndex).difficulty;
+      hardStationCache.set(stationIndex, difficulty !== null && difficulty >= 4);
+    }
+    return hardStationCache.get(stationIndex)!;
+  };
+
   // Fixed assignment facts outside generated cells provide repetition and
   // workload context. Assignments inside unlocked generated cells are being
   // replaced, so they are continuity preferences only — not false history.
   const facts: AssignmentFact[] = [];
   const workload = new Map<string, number>();
+  const netMinutesSoFar = new Map<string, number>();
+  const weightedCentiSoFar = new Map<string, number>();
+  const hardAssignmentsSoFar = new Map<string, number>();
+  const dailyMinutesSoFar = new Map<string, number>();
   const addFact = (fact: AssignmentFact) => {
     facts.push(fact);
     workload.set(fact.tag, (workload.get(fact.tag) || 0) + 1);
+    const estimate = estimateAssignment(fact.date, fact.shift, fact.stationIndex);
+    if (estimate.minutes > 0) {
+      netMinutesSoFar.set(fact.tag, (netMinutesSoFar.get(fact.tag) || 0) + estimate.minutes);
+      weightedCentiSoFar.set(fact.tag, (weightedCentiSoFar.get(fact.tag) || 0) + estimate.minutes * (estimate.multiplierCenti ?? 0));
+      const dayKey = `${fact.tag}|${fact.date}`;
+      dailyMinutesSoFar.set(dayKey, (dailyMinutesSoFar.get(dayKey) || 0) + estimate.minutes);
+    }
+    if (estimate.difficulty !== null && estimate.difficulty >= 4) {
+      hardAssignmentsSoFar.set(fact.tag, (hardAssignmentsSoFar.get(fact.tag) || 0) + 1);
+    }
   };
   for (const day of workingDays) {
     day.tactic.shifts.forEach((shift, shiftIndex) => {
@@ -978,6 +1043,18 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     const photographerOrder = [...prepared.rosterIndex.keys()].sort((a, b) =>
       (prepared.rosterIndex.get(a) || 0) - (prepared.rosterIndex.get(b) || 0)
     );
+    const opportunityCount = new Map<string, number>();
+    for (const tag of photographerOrder) {
+      let opportunities = 0;
+      const cfg = prepared.photoCfg.get(tag)!;
+      for (const opportunityUnit of scopeUnits) {
+        if (!cfg.eligible) continue;
+        if (cfg.unavailable.includes(unitKey(opportunityUnit.date, opportunityUnit.shift))) continue;
+        if (prepared.jumperByDate.get(opportunityUnit.date)?.has(tag)) continue;
+        opportunities++;
+      }
+      opportunityCount.set(tag, Math.max(1, opportunities));
+    }
     const candidates = new Map<number, { tag: string; cost: number }[]>();
     const prevDate = addDaysYmd(unit.date, -1);
     const nextDate = addDaysYmd(unit.date, 1);
@@ -996,12 +1073,60 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
           const count = workload.get(tag) || 0;
           cost += count * 1200 + count * count * 80;
         }
+        const estimate = estimateAssignment(unit.date, unit.shift, demand.stationIndex);
+        const opportunities = opportunityCount.get(tag) || 1;
+        // Fairness is normalized by the photographer's actual eligible units so
+        // a part-event photographer is not forced into impossible full-event totals.
+        if (config.options.balanceWorkingHours && estimate.minutes > 0) {
+          const projectedMinutes = (netMinutesSoFar.get(tag) || 0) + estimate.minutes;
+          const normalized = projectedMinutes / opportunities;
+          const absoluteHours = projectedMinutes / 60;
+          // Event totals and per-opportunity load are deliberately separate:
+          // the absolute term prevents hiding imbalance behind availability,
+          // while the normalized term avoids forcing part-event photographers
+          // toward impossible full-event totals.
+          cost += Math.round(normalized * 0.6 + Math.pow(normalized / 60, 2) * 10 + absoluteHours * absoluteHours * 4);
+        }
+        if (config.options.balanceWeightedWorkload && estimate.minutes > 0) {
+          const multiplierCenti = estimate.difficulty !== null ? estimate.multiplierCenti ?? 0 : 0;
+          const projectedCenti = (weightedCentiSoFar.get(tag) || 0) + estimate.minutes * multiplierCenti;
+          const normalized = (projectedCenti / 100) / opportunities;
+          const absoluteHours = projectedCenti / 6000;
+          cost += Math.round(normalized * 0.4 + Math.pow(normalized / 60, 2) * 8 + absoluteHours * absoluteHours * 3);
+        }
+        if (config.options.balanceWorkingHours && estimate.minutes > 0) {
+          // Long single days are discouraged independently of event-total
+          // fairness. The quadratic shape avoids inventing a universal maximum.
+          const projectedDay = ((dailyMinutesSoFar.get(`${tag}|${unit.date}`) || 0) + estimate.minutes) / 60;
+          cost += Math.round(projectedDay * projectedDay * 4);
+        }
+        if (estimate.difficulty !== null && estimate.difficulty >= 4) {
+          if (config.options.balanceWeightedWorkload || config.options.avoidHardStationSequences) {
+            cost += (hardAssignmentsSoFar.get(tag) || 0) * 180;
+          }
+          if (config.options.avoidHardStationSequences) {
+            const hardFacts = facts.filter((f) => f.tag === tag && isHardStation(f.stationIndex));
+            if (hardFacts.some((f) => f.date === unit.date && f.shift === unit.shift - 1)) cost += 600;
+            if (hardFacts.some((f) => f.date === prevDate || f.date === nextDate)) cost += 250;
+            const pushPullPair = hardFacts.some((f) => {
+              const a = stations[f.stationIndex].toLowerCase();
+              const b = stations[demand.stationIndex].toLowerCase();
+              return (a.includes("sled push") && b.includes("sled pull")) || (a.includes("sled pull") && b.includes("sled push"));
+            });
+            if (pushPullPair) cost += 300;
+          }
+        }
         const relevantFacts = facts.filter((f) => f.tag === tag && f.stationIndex === demand.stationIndex);
         if (config.options.avoidSameDayRepeats && relevantFacts.some((f) => f.date === unit.date && f.shift !== unit.shift)) cost += 900;
         if (config.options.avoidConsecutiveDays && relevantFacts.some((f) => f.date === prevDate || f.date === nextDate)) cost += 700;
         if (config.options.avoidSeparateRepeats) {
           const separate = relevantFacts.filter((f) => f.date !== prevDate && f.date !== nextDate && f.date !== unit.date).length;
-          cost += separate * 180;
+          // Once minute/difficulty fairness is active, its cumulative quadratic
+          // terms are numerically much larger than SG-10's count-only costs.
+          // Scale the separated-repeat preference within that multi-objective
+          // context so fairness does not silently sacrifice rotation quality.
+          const workloadObjectives = !!(config.options.balanceWorkingHours || config.options.balanceWeightedWorkload);
+          cost += separate * (workloadObjectives ? 600 : 180);
         }
         if (config.options.preferEquipmentFit) {
           const fit = fitForTag(tag, demand.stationIndex);
@@ -1066,6 +1191,429 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
   if (problems.length) {
     return { ok: false, problems, cells: [], hyrox: [], changedDates: [], summary, resultFingerprint: "" };
   }
+
+  // Shared exact analysis of the initial plan. The refinement phase below uses
+  // deterministic bounded local moves, while the exact analyzer remains the
+  // authoritative Review/Analysis calculation for the final result.
+  const participation = [...prepared.rosterIndex.keys()].map((tag) => ({
+    tag,
+    eligible: !!prepared.photoCfg.get(tag)?.eligible,
+    unavailable: [...(prepared.photoCfg.get(tag)?.unavailable || [])],
+    jumperDates: [...new Set([...prepared.jumperByDate.entries()].filter(([, tags]) => tags.has(tag)).map(([date]) => date))].sort(),
+  }));
+  const analysisScopeUnits = scopeUnits.map((unit) => ({ date: unit.date, shift: unit.shift }));
+  const analysisEvent = () => ({ ...event, hyrox: workingDays });
+  const exactBeforeRefinement = calculateHyroxWorkload(analysisEvent(), {
+    config: config.workload,
+    participation,
+    scopeUnits: analysisScopeUnits,
+  });
+
+  const refinementEnabled = !!(
+    config.options.balanceWorkingHours ||
+    config.options.balanceWeightedWorkload ||
+    config.options.avoidHardStationSequences
+  );
+  let refinementEvaluations = 0;
+  let refinementChanges = 0;
+  let refinementBudgetExhausted = false;
+  let refinementImproved = false;
+
+  if (refinementEnabled && cells.some((cell) => !cell.locked && cell.after.length)) {
+    interface RefinePosition {
+      cellIndex: number;
+      slot: number;
+      date: string;
+      shift: number;
+      stationIndex: number;
+      tag: string;
+      minutes: number;
+      weightedCentiminutes: number;
+      hard: boolean;
+    }
+    interface RefineFact {
+      tag: string;
+      date: string;
+      shift: number;
+      stationIndex: number;
+      hard: boolean;
+    }
+
+    const exactItems = new Map<string, { netMinutes: number; weightedCentiminutes: number }>();
+    for (const row of exactBeforeRefinement.rows) {
+      for (const day of row.days) for (const item of day.assignments) {
+        exactItems.set(item.id, { netMinutes: item.netMinutes, weightedCentiminutes: item.weightedCentiminutes });
+      }
+    }
+    const positions: RefinePosition[] = [];
+    cells.forEach((cell, cellIndex) => {
+      if (cell.locked) return;
+      cell.after.forEach((tag, slot) => {
+        const estimate = estimateAssignment(cell.date, cell.shift, cell.stationIndex);
+        const exact = exactItems.get(`primary|${cell.date}|${cell.shift}|${cell.stationIndex}|${tag}`);
+        positions.push({
+          cellIndex,
+          slot,
+          date: cell.date,
+          shift: cell.shift,
+          stationIndex: cell.stationIndex,
+          tag,
+          // Exact initial net/weighted values include applicable configured
+          // breaks. They are then treated as position estimates during ownership
+          // refinement; this is deterministic and usually exact for single-owner
+          // stations, while inferred multi-owner attribution remains approximate.
+          minutes: exact?.netMinutes ?? estimate.minutes,
+          weightedCentiminutes: exact?.weightedCentiminutes ?? estimate.minutes * (estimate.multiplierCenti ?? 0),
+          hard: estimate.difficulty !== null && estimate.difficulty >= 4,
+        });
+      });
+    });
+
+    // Exact constant context: locked and unselected assignments are already in
+    // the shared analysis. Subtracting the initial mutable-position estimates
+    // leaves a fixed base to which current position choices are added. Break and
+    // cover effects are constant for this bounded pass because it changes only
+    // primary ownership, never break/cover structure.
+    const initialPositionNet = new Map<string, number>();
+    const initialPositionWeighted = new Map<string, number>();
+    for (const pos of positions) {
+      initialPositionNet.set(pos.tag, (initialPositionNet.get(pos.tag) || 0) + pos.minutes);
+      initialPositionWeighted.set(pos.tag, (initialPositionWeighted.get(pos.tag) || 0) + pos.weightedCentiminutes);
+    }
+    const baseTotals = new Map<string, { net: number; weighted: number; hard: number }>();
+    for (const row of exactBeforeRefinement.rows) {
+      baseTotals.set(row.tag, {
+        net: Math.max(0, row.netMinutes - (initialPositionNet.get(row.tag) || 0)),
+        weighted: Math.max(0, row.weightedCentiminutes - (initialPositionWeighted.get(row.tag) || 0)),
+        hard: Math.max(0, row.hardAssignments - positions.filter((pos) => pos.tag === row.tag && pos.hard).length),
+      });
+    }
+    for (const tag of prepared.rosterIndex.keys()) {
+      if (!baseTotals.has(tag)) baseTotals.set(tag, { net: 0, weighted: 0, hard: 0 });
+    }
+
+    const mutableItemIds = new Set(positions.map((pos) => `primary|${pos.date}|${pos.shift}|${pos.stationIndex}|${pos.tag}`));
+    const fixedDayBase = new Map<string, number>();
+    for (const row of exactBeforeRefinement.rows) {
+      for (const day of row.days) for (const item of day.assignments) {
+        if (item.role !== "primary" || mutableItemIds.has(item.id)) continue;
+        const key = `${row.tag}|${day.date}`;
+        fixedDayBase.set(key, (fixedDayBase.get(key) || 0) + item.netMinutes);
+      }
+    }
+
+    const opportunities = new Map<string, number>();
+    for (const tag of prepared.rosterIndex.keys()) {
+      const cfg = prepared.photoCfg.get(tag)!;
+      let count = 0;
+      for (const unit of scopeUnits) {
+        if (!cfg.eligible) continue;
+        if (cfg.unavailable.includes(unitKey(unit.date, unit.shift))) continue;
+        if (prepared.jumperByDate.get(unit.date)?.has(tag)) continue;
+        count++;
+      }
+      opportunities.set(tag, Math.max(1, count));
+    }
+
+    const fixedFacts: RefineFact[] = [];
+    for (const originalDay of prepared.days) {
+      originalDay.tactic.shifts.forEach((shiftRows, shiftIndex) => {
+        shiftRows.forEach((stationPlan) => {
+          const stationIndex = conceptualStationIndex(stations, stationPlan.station);
+          if (!shootingIndexes.includes(stationIndex)) return;
+          const key = cellKey(originalDay.date, shiftIndex, stationIndex);
+          const lock = prepared.locks.get(key);
+          const source = scopeCellSet.has(key) ? (lock ? lock.photographers : []) : (stationPlan.photographers || []);
+          for (const tag of source) {
+            if (prepared.rosterIndex.has(tag)) {
+              fixedFacts.push({ tag, date: originalDay.date, shift: shiftIndex, stationIndex, hard: isHardStation(stationIndex) });
+            }
+          }
+        });
+      });
+    }
+
+    const unitUsage = (omitPositions: Set<number>) => {
+      const usage = new Map<string, Set<string>>();
+      const add = (tag: string, date: string, shift: number) => {
+        const key = unitKey(date, shift);
+        if (!usage.has(key)) usage.set(key, new Set());
+        usage.get(key)!.add(tag);
+      };
+      for (const fact of fixedFacts) add(fact.tag, fact.date, fact.shift);
+      positions.forEach((pos, index) => {
+        if (!omitPositions.has(index)) add(pos.tag, pos.date, pos.shift);
+      });
+      return usage;
+    };
+
+    const canAssign = (tag: string, pos: RefinePosition, posIndex: number, usage: Map<string, Set<string>>, extraOmit = -1) => {
+      const cfg = prepared.photoCfg.get(tag);
+      if (!cfg?.eligible) return false;
+      if (cfg.unavailable.includes(unitKey(pos.date, pos.shift))) return false;
+      if (prepared.jumperByDate.get(pos.date)?.has(tag)) return false;
+      if (cfg.allowedStations !== null && !cfg.allowedStations.includes(pos.stationIndex)) return false;
+      void posIndex;
+      void extraOmit;
+      return !usage.get(unitKey(pos.date, pos.shift))?.has(tag);
+    };
+
+    const evaluate = () => {
+      const totals = new Map<string, { net: number; weighted: number; hard: number }>();
+      for (const [tag, base] of baseTotals) totals.set(tag, { ...base });
+      for (const pos of positions) {
+        const total = totals.get(pos.tag)!;
+        total.net += pos.minutes;
+        total.weighted += pos.weightedCentiminutes;
+        if (pos.hard) total.hard++;
+      }
+
+      // Squared normalized values are deterministic, availability-aware fairness
+      // penalties. Minutes and weighted workload remain separate objectives.
+      let minuteTerm = 0;
+      let weightedTerm = 0;
+      let hardTerm = 0;
+      const fullOpportunityTags = new Set([...totals.keys()].filter((tag) => (opportunities.get(tag) || 0) >= scopeUnits.length));
+      const fairnessTags = fullOpportunityTags.size ? fullOpportunityTags : new Set(totals.keys());
+      let minNet = Number.POSITIVE_INFINITY;
+      let maxNet = 0;
+      let minWeighted = Number.POSITIVE_INFINITY;
+      let maxWeighted = 0;
+      for (const [tag, total] of totals) {
+        const opportunity = opportunities.get(tag) || 1;
+        const normalizedHours = (total.net / opportunity) / 60;
+        const normalizedWeightedHours = (total.weighted / 100 / opportunity) / 60;
+        const absoluteHours = total.net / 60;
+        const absoluteWeightedHours = total.weighted / 6000;
+        minuteTerm += normalizedHours * normalizedHours + absoluteHours * absoluteHours * 0.5;
+        weightedTerm += normalizedWeightedHours * normalizedWeightedHours + absoluteWeightedHours * absoluteWeightedHours * 0.5;
+        hardTerm += total.hard * total.hard;
+        if (fairnessTags.has(tag)) {
+          minNet = Math.min(minNet, total.net);
+          maxNet = Math.max(maxNet, total.net);
+          minWeighted = Math.min(minWeighted, total.weighted);
+          maxWeighted = Math.max(maxWeighted, total.weighted);
+        }
+      }
+      const netSpreadHours = Number.isFinite(minNet) ? (maxNet - minNet) / 60 : 0;
+      const weightedSpreadHours = Number.isFinite(minWeighted) ? (maxWeighted - minWeighted) / 6000 : 0;
+
+      const dayTotals = new Map(fixedDayBase);
+      for (const pos of positions) {
+        const key = `${pos.tag}|${pos.date}`;
+        dayTotals.set(key, (dayTotals.get(key) || 0) + pos.minutes);
+      }
+      let longDayTerm = 0;
+      for (const minutes of dayTotals.values()) {
+        const hours = minutes / 60;
+        longDayTerm += hours * hours;
+      }
+
+      const allFacts: RefineFact[] = [
+        ...fixedFacts,
+        ...positions.map((pos) => ({ tag: pos.tag, date: pos.date, shift: pos.shift, stationIndex: pos.stationIndex, hard: pos.hard })),
+      ];
+      const byDayStation = new Map<string, Set<number>>();
+      const datesByStation = new Map<string, Set<string>>();
+      for (const fact of allFacts) {
+        const dayKey = JSON.stringify([fact.tag, fact.stationIndex, fact.date]);
+        if (!byDayStation.has(dayKey)) byDayStation.set(dayKey, new Set());
+        byDayStation.get(dayKey)!.add(fact.shift);
+        const stationKey = JSON.stringify([fact.tag, fact.stationIndex]);
+        if (!datesByStation.has(stationKey)) datesByStation.set(stationKey, new Set());
+        datesByStation.get(stationKey)!.add(fact.date);
+      }
+      let sameDayRepeats = 0;
+      for (const shifts of byDayStation.values()) if (shifts.size > 1) sameDayRepeats += shifts.size - 1;
+      let consecutiveRepeats = 0;
+      let separateRepeats = 0;
+      for (const dates of datesByStation.values()) {
+        const sorted = [...dates].sort();
+        for (let i = 1; i < sorted.length; i++) {
+          if (addDaysYmd(sorted[i - 1], 1) === sorted[i]) consecutiveRepeats++;
+          else separateRepeats++;
+        }
+      }
+
+      let hardShiftSequences = 0;
+      let hardDaySequences = 0;
+      let pushPullPairs = 0;
+      const hardByPersonDateShift = new Map<string, boolean>();
+      const hardCountByPersonDate = new Map<string, number>();
+      const stationsByPersonDateShift = new Map<string, Set<number>>();
+      for (const fact of allFacts) {
+        const key = JSON.stringify([fact.tag, fact.date, fact.shift]);
+        if (fact.hard) hardByPersonDateShift.set(key, true);
+        if (!stationsByPersonDateShift.has(key)) stationsByPersonDateShift.set(key, new Set());
+        stationsByPersonDateShift.get(key)!.add(fact.stationIndex);
+        if (fact.hard) {
+          const dayKey = JSON.stringify([fact.tag, fact.date]);
+          hardCountByPersonDate.set(dayKey, (hardCountByPersonDate.get(dayKey) || 0) + 1);
+        }
+      }
+      for (const [key] of hardByPersonDateShift) {
+        const [tag, date, shiftText] = JSON.parse(key) as [string, string, string];
+        const shift = Number(shiftText);
+        if (hardByPersonDateShift.has(JSON.stringify([tag, date, shift + 1]))) hardShiftSequences++;
+        if (hardCountByPersonDate.has(JSON.stringify([tag, addDaysYmd(date, 1)]))) hardDaySequences++;
+        const here = stationsByPersonDateShift.get(key) || new Set<number>();
+        const following = stationsByPersonDateShift.get(JSON.stringify([tag, date, shift + 1])) || new Set<number>();
+        for (const a of here) for (const b of following) {
+          const aa = stations[a].toLowerCase();
+          const bb = stations[b].toLowerCase();
+          if ((aa.includes("sled push") && bb.includes("sled pull")) || (aa.includes("sled pull") && bb.includes("sled push"))) pushPullPairs++;
+        }
+      }
+
+      // Refinement must not quietly sacrifice the existing rotation preferences
+      // while chasing fairness. Use the same deterministic equipment and
+      // preservation vocabulary as the initial flow costs; these remain soft
+      // penalties, never invented hard constraints.
+      let equipmentTerm = 0;
+      let preservationTerm = 0;
+      for (const pos of positions) {
+        if (config.options.preferEquipmentFit) {
+          const fit = fitForTag(pos.tag, pos.stationIndex);
+          if (fit === "red") equipmentTerm += 350;
+          else if (fit === "yellow") equipmentTerm += 75;
+          else if (fit === "green") equipmentTerm -= 30;
+        }
+        if (config.options.preserveExisting && !(cells[pos.cellIndex].before || []).includes(pos.tag)) {
+          preservationTerm += 100;
+        }
+      }
+
+      return minuteTerm * 12 + weightedTerm * 8 + netSpreadHours * 120 + weightedSpreadHours * 100 + hardTerm * 6 + longDayTerm * 4 +
+        sameDayRepeats * 400 + consecutiveRepeats * 300 + separateRepeats * 600 +
+        hardShiftSequences * 350 + hardDaySequences * 180 + pushPullPairs * 150 + equipmentTerm + preservationTerm;
+    };
+
+    const burden = () => {
+      const totals = new Map<string, number>();
+      for (const [tag, base] of baseTotals) totals.set(tag, (base.net / 100) + (base.weighted / 100));
+      for (const pos of positions) totals.set(pos.tag, (totals.get(pos.tag) || 0) + pos.minutes / 100 + pos.weightedCentiminutes / 100);
+      return totals;
+    };
+
+    const MAX_REFINEMENT_EVALUATIONS = 900;
+    const MAX_REFINEMENT_CHANGES = 24;
+    while (refinementChanges < MAX_REFINEMENT_CHANGES && refinementEvaluations < MAX_REFINEMENT_EVALUATIONS) {
+      const currentObjective = evaluate();
+      const totals = burden();
+      const ranked = [...prepared.rosterIndex.keys()]
+        .filter((tag) => prepared.photoCfg.get(tag)?.eligible)
+        .sort((a, b) => ((totals.get(b) || 0) / (opportunities.get(b) || 1)) - ((totals.get(a) || 0) / (opportunities.get(a) || 1)) || a.localeCompare(b));
+      const donors = ranked.slice(0, 8);
+      const receivers = [...ranked].reverse().slice(0, 12);
+      let best: { type: "move" | "swap"; a: number; b: number; tag: string; objective: number } | null = null;
+
+      const considerMove = (positionIndex: number, receiver: string) => {
+        if (refinementEvaluations >= MAX_REFINEMENT_EVALUATIONS) return;
+        const pos = positions[positionIndex];
+        if (receiver === pos.tag) return;
+        const usage = unitUsage(new Set([positionIndex]));
+        if (!canAssign(receiver, pos, positionIndex, usage)) return;
+        const before = pos.tag;
+        pos.tag = receiver;
+        refinementEvaluations++;
+        const objective = evaluate();
+        pos.tag = before;
+        if (objective < currentObjective - 0.000001 && (!best || objective < best.objective)) {
+          best = { type: "move", a: positionIndex, b: -1, tag: receiver, objective };
+        }
+      };
+      const considerSwap = (ai: number, bi: number) => {
+        if (refinementEvaluations >= MAX_REFINEMENT_EVALUATIONS || ai === bi) return;
+        const a = positions[ai];
+        const b = positions[bi];
+        if (a.tag === b.tag) return;
+        const usage = unitUsage(new Set([ai, bi]));
+        if (!canAssign(b.tag, a, ai, usage) || !canAssign(a.tag, b, bi, usage)) return;
+        const at = a.tag;
+        const bt = b.tag;
+        a.tag = bt;
+        b.tag = at;
+        refinementEvaluations++;
+        const objective = evaluate();
+        a.tag = at;
+        b.tag = bt;
+        if (objective < currentObjective - 0.000001 && (!best || objective < best.objective)) {
+          best = { type: "swap", a: ai, b: bi, tag: "", objective };
+        }
+      };
+
+      const donorPositions = positions
+        .map((pos, index) => ({ pos, index }))
+        .filter(({ pos }) => donors.includes(pos.tag))
+        .sort((a, b) => b.pos.weightedCentiminutes - a.pos.weightedCentiminutes || a.pos.stationIndex - b.pos.stationIndex || a.pos.slot - b.pos.slot)
+        .slice(0, 50);
+      for (const { index } of donorPositions) {
+        for (const receiver of receivers) considerMove(index, receiver);
+        if (refinementEvaluations >= MAX_REFINEMENT_EVALUATIONS) break;
+      }
+
+      // A bounded swap pass handles cases where the best lower-load candidate
+      // already holds a same-shift assignment, making a direct move impossible.
+      const highPositions = positions.map((pos, index) => ({ pos, index }))
+        .sort((a, b) => b.pos.weightedCentiminutes - a.pos.weightedCentiminutes || a.index - b.index)
+        .slice(0, 30);
+      const lowPositions = positions.map((pos, index) => ({ pos, index }))
+        .filter(({ pos }) => receivers.includes(pos.tag))
+        .sort((a, b) => a.pos.weightedCentiminutes - b.pos.weightedCentiminutes || a.index - b.index)
+        .slice(0, 30);
+      for (const a of highPositions) {
+        for (const b of lowPositions) considerSwap(a.index, b.index);
+        if (refinementEvaluations >= MAX_REFINEMENT_EVALUATIONS) break;
+      }
+
+      const chosen = best as { type: "move" | "swap"; a: number; b: number; tag: string; objective: number } | null;
+      if (!chosen) break;
+      if (chosen.type === "move") positions[chosen.a].tag = chosen.tag;
+      else {
+        const at = positions[chosen.a].tag;
+        positions[chosen.a].tag = positions[chosen.b].tag;
+        positions[chosen.b].tag = at;
+      }
+      refinementChanges++;
+      refinementImproved = true;
+    }
+    refinementBudgetExhausted = refinementEvaluations >= MAX_REFINEMENT_EVALUATIONS || refinementChanges >= MAX_REFINEMENT_CHANGES;
+
+    if (refinementImproved) {
+      for (const pos of positions) {
+        cells[pos.cellIndex].after[pos.slot] = pos.tag;
+      }
+      for (const cell of cells) {
+        if (cell.locked) continue;
+        cell.changed = !sameList(cell.before, cell.after);
+        const shift = workingByDate.get(cell.date)!.tactic.shifts[cell.shift];
+        const plan = stationPlanAt(shift, stations, cell.stationIndex);
+        if (plan) plan.photographers = [...cell.after];
+      }
+    }
+  }
+
+  const exactAfterRefinement = calculateHyroxWorkload(analysisEvent(), {
+    config: config.workload,
+    participation,
+    scopeUnits: analysisScopeUnits,
+  });
+  summary.workloadIntelligence = exactAfterRefinement;
+  summary.optimization = {
+    strategy: "bounded-deterministic-refinement",
+    evaluations: refinementEvaluations,
+    acceptedChanges: refinementChanges,
+    budgetExhausted: refinementBudgetExhausted,
+    beforeNetSpreadMinutes: exactBeforeRefinement.stats.netSpreadMinutes,
+    afterNetSpreadMinutes: exactAfterRefinement.stats.netSpreadMinutes,
+    beforeWeightedSpreadCentiminutes: exactBeforeRefinement.stats.weightedSpreadCentiminutes,
+    afterWeightedSpreadCentiminutes: exactAfterRefinement.stats.weightedSpreadCentiminutes,
+    note: refinementEnabled
+      ? refinementImproved
+        ? "Bounded deterministic local refinement improved the combined multi-objective score while preserving validated hard constraints; inspect the shown spread metrics because this is not a claimed global optimum."
+        : "No valid bounded move improved fairness without sacrificing another objective or violating hard constraints; this is not a claimed global optimum."
+      : "Workload balancing preferences were disabled, so no refinement pass ran.",
+  };
 
   // Post-generation hard validation. This is deliberately independent of the
   // solver path so invalid output cannot be excused by a solver bookkeeping bug.
@@ -1270,7 +1818,8 @@ export function rotationBasisFingerprint(event: RotationEvent, config: RotationC
     endDate: event.endDate,
     photographers: event.photographers || [],
     hyrox: (event.hyrox || []).map((d) => stripTacticScopeMeta(d)),
-    config: canonicalRotationConfig(config),
+    hyroxWorkload: normalizeHyroxWorkloadConfig(event.hyroxWorkload),
+    config: canonicalRotationConfig(config, event.hyroxWorkload),
   };
   return fingerprintText(canon(basis));
 }

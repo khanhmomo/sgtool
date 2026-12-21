@@ -11,6 +11,39 @@ type Ctx = { params: Promise<{ id: string }> };
 
 const stationIndex = z.number().int().min(0).max(20);
 const tag = z.string().trim().min(1).max(80);
+const hmTime = z.string().trim().regex(/^$|^([01]\d|2[0-3]):[0-5]\d$/).max(5);
+const workloadWindow = z.object({ start: hmTime.optional(), end: hmTime.optional() });
+const workloadTiming = z.object({
+  firstWaveStart: hmTime.optional(),
+  lastWaveStart: hmTime.optional(),
+  expectedFinish: hmTime.optional(),
+  handoverTime: hmTime.optional(),
+  shiftWindows: z.array(workloadWindow).max(2).optional(),
+  stationCoverage: z.record(z.string().trim().max(80), workloadWindow).optional(),
+  stationProfiles: z.record(z.string().trim().max(80), z.object({
+    startRatio: z.number().min(0).max(1).optional(),
+    endRatio: z.number().min(0).max(1).optional(),
+  })).optional(),
+  shortestRaceMinutes: z.number().int().min(30).max(360).optional(),
+  longestRaceMinutes: z.number().int().min(30).max(480).optional(),
+});
+const workloadConfig = z.object({
+  version: z.literal(1).optional(),
+  timing: workloadTiming.optional(),
+  dayOverrides: z.record(z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/), workloadTiming).optional(),
+  difficultyOverrides: z.record(z.string().trim().max(80), z.union([z.number().int().min(1).max(5), z.null()])).optional(),
+  difficultyMultipliers: z.record(z.string().trim().regex(/^[1-5]$/), z.number().min(0.1).max(5)).optional(),
+  preliminaryBreakMinutesPerShift: z.union([z.number().int().min(0).max(240), z.null()]).optional(),
+}).superRefine((value, ctx) => {
+  const counts = [
+    Object.keys(value.timing?.stationCoverage || {}).length,
+    Object.keys(value.timing?.stationProfiles || {}).length,
+    Object.keys(value.dayOverrides || {}).length,
+    Object.keys(value.difficultyOverrides || {}).length,
+    Object.keys(value.difficultyMultipliers || {}).length,
+  ];
+  if (counts.some((count) => count > 60)) ctx.addIssue({ code: "custom", message: "Workload configuration contains too many entries." });
+});
 const configSchema = z.object({
   scope: z.array(z.object({
     date: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -50,9 +83,13 @@ const configSchema = z.object({
     avoidSameDayRepeats: z.boolean(),
     avoidSeparateRepeats: z.boolean(),
     balanceWorkload: z.boolean(),
+    balanceWorkingHours: z.boolean().optional(),
+    balanceWeightedWorkload: z.boolean().optional(),
+    avoidHardStationSequences: z.boolean().optional(),
     preferEquipmentFit: z.boolean(),
     preserveExisting: z.boolean(),
   }),
+  workload: workloadConfig.optional(),
 });
 
 const requestSchema = z.object({

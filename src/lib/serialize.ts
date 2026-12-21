@@ -86,6 +86,7 @@ export function serializeEvent(doc: any, opts: { includeCourse?: boolean } = {})
     hyrox: hyroxDays.map((d: Record<string, unknown>) =>
       withTacticScopeMeta(eventId, "hyrox-day", hyroxDayKey(d), d)
     ),
+    hyroxWorkload: e.hyroxWorkload && typeof e.hyroxWorkload === "object" ? e.hyroxWorkload : undefined,
     course: includeCourse ? e.course || null : null,
     courseOmitted: !includeCourse && !!e.course,
     courseUpdatedAt: e.course?.updatedAt || "",
@@ -208,6 +209,7 @@ export function serializePublicEvent(doc: any): EventDTO {
     // photographer emails stripped — everything else the public page renders stays
     photographers: (full.photographers || []).map((p) => ({ ...p, email: "" })),
   };
+  delete publicEvent.hyroxWorkload;
   delete publicEvent.tacticVersion;
   delete publicEvent.tacticWriter;
   delete publicEvent.tacticMutationId;

@@ -507,7 +507,7 @@ export default function TutorialGuide() {
             <DocImage shot="hyrox-switch" caption="The switch schedule communicates planned group movement. It is reference structure, not automatic validation of physical movement." />
           </div>
           <Note title="Youngstars and analysis">
-            HYROX Youngstars uses kid-station names and hides adult-only structures. HYROX events also keep the existing Analysis tab for workload and coverage review; it complements, but does not replace, the editable tactic.
+            HYROX Youngstars uses kid-station names and hides adult-only structures. HYROX events also keep the existing Analysis tab for workload and coverage review; it complements, but does not replace, the editable tactic. Analysis uses the same workload engine as the Rotation Generator, so manually edited tactics show net hours, breaks, difficulty-weighted score, hard-station exposure, repeats and incomplete-data reasons without requiring generation.
           </Note>
         </Section>
 
@@ -518,13 +518,7 @@ export default function TutorialGuide() {
         >
           <DocImage
             shot="rotation-configure-modal"
-            caption="Configure selects exact day/shift scopes, primary-station coverage, photographer eligibility, availability, locks, jumpers and preference options."
-            marks={[
-              { n: 1, x: 13, y: 32 },
-              { n: 2, x: 65, y: 33 },
-              { n: 3, x: 14, y: 89 },
-              { n: 4, x: 84, y: 96 },
-            ]}
+            caption="Configure selects exact day/shift scopes, primary-station coverage, photographer eligibility, availability, locks, jumpers, workload timing, station difficulty and preference options."
           />
           <MarkList items={[
             "<b>Days & shifts</b> — include existing or missing shift scopes; missing rows are created only on Apply, never during preview.",
@@ -532,24 +526,40 @@ export default function TutorialGuide() {
             "<b>Daily jumper pool</b> — prepopulated from the editor&apos;s saved day pools and synchronized back on Apply; confirmed jumpers cannot receive generated primary-station assignments on their designated day.",
             "<b>Generate preview / Apply rotation</b> — preview first; apply remains a separate explicit write.",
           ]} />
+          <div className="grid gap-5 xl:grid-cols-2">
+            <StepGrid>
+              <Sub title="Working Hours & Difficulty">
+                <ul className="space-y-2 text-sm leading-relaxed text-slate-600">
+                  <li>Defaults are usable immediately. Open the advanced timing controls only when the event needs exact wave, handover, coverage or day-specific overrides.</li>
+                  <li>Difficulty describes the operational burden of photographing a station, not athlete exercise difficulty. Farmers Carry and LS Arch stay outside generated primary rotation; they start unscored, and any explicit rating applies only to manual work.</li>
+                  <li>Station progression ratios and missing last-wave timing are disclosed planning estimates. They are not validated HYROX athlete-timing measurements.</li>
+                  <li>Save assumptions before relying on reuse. Changing workload-relevant inputs makes an existing preview stale, so regenerate before Apply.</li>
+                </ul>
+              </Sub>
+            </StepGrid>
+            <StepGrid>
+              <Sub title="Reading the workload review">
+                <ul className="space-y-2 text-sm leading-relaxed text-slate-600">
+                  <li><b>Working hours</b> means estimated net working time after applicable merged break intervals; it is not gross duty span.</li>
+                  <li><b>Score</b> is net time multiplied by configurable difficulty weights. It is a planning comparison, not measured fatigue or attendance.</li>
+                  <li>Expand a photographer for per-day assignments, gross/net time, breaks, cover work, difficulty and incomplete/provisional reasons.</li>
+                  <li>Incomplete jumper, cover, availability-limited or unknown-station data is labelled honestly instead of being treated as zero workload.</li>
+                </ul>
+              </Sub>
+            </StepGrid>
+          </div>
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(330px,0.72fr)]">
             <DocImage
               shot="rotation-review-modal"
-              caption="Review shows the deterministic generated plan, changed cells in blue, conflicts, workload and publication impact before anything is written."
-              marks={[
-                { n: 1, x: 49, y: 14 },
-                { n: 2, x: 89, y: 32 },
-                { n: 3, x: 92, y: 52 },
-                { n: 4, x: 93, y: 96 },
-              ]}
+              caption="Review shows the deterministic generated plan, publication impact, constraints, optimization note and the net-working-hours workload table before anything is written."
             />
             <StepGrid>
               <Steps>
                 <Step n={1} title="Configure hard facts first">
-                  Eligibility, unavailability, station restrictions, exact coverage and locked generated cells are constraints. Preferences such as workload balancing or equipment fit influence the proposal but do not override hard coverage.
+                  Eligibility, unavailability, station restrictions, exact coverage and locked generated cells are constraints. Preferences such as net-time balancing, weighted workload, difficult-station sequences or equipment fit influence the proposal but do not override hard coverage.
                 </Step>
                 <Step n={2} title="Inspect the preview">
-                  Blue cells are proposed changes. Check required/eligible counts, conflicts and workload. Impossible exact constraints produce explanations rather than a silently partial plan.
+                  Blue cells are proposed changes. Check required/eligible counts, conflicts, repeat metrics and workload spread. Impossible exact constraints produce explanations rather than a silently partial plan.
                 </Step>
                 <Step n={3} title="Pin exact generated cells if needed">
                   Locks preserve chosen generated assignments when you regenerate the rest.

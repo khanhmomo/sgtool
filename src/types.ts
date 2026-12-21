@@ -256,6 +256,53 @@ export interface HyroxTactic {
   breakNote?: string; // instruction shown under break schedule
 }
 
+/** Literal event-local HH:MM planning window. End may be earlier than start
+    for an intentional cross-midnight interval. */
+export interface HyroxWorkloadWindowConfig {
+  start?: string;
+  end?: string;
+}
+
+/** Estimated athlete-progression profile for one station. Ratios are fractions
+    of a race completion duration, not validated HYROX timing evidence. */
+export interface HyroxWorkloadStationProfileConfig {
+  startRatio?: number;
+  endRatio?: number;
+}
+
+/** Event-wide or day-specific HYROX working-time planning inputs. Blank times
+    mean unknown; the workload engine labels fallback estimates explicitly. */
+export interface HyroxWorkloadTimingConfig {
+  firstWaveStart?: string;
+  lastWaveStart?: string;
+  expectedFinish?: string;
+  /** Handover between shift 1 and shift 2 in two-shift tactics. */
+  handoverTime?: string;
+  /** Optional exact shift windows, indexed like tactic.shifts. */
+  shiftWindows?: HyroxWorkloadWindowConfig[];
+  /** Exact station coverage overrides keyed by canonical station id. */
+  stationCoverage?: Record<string, HyroxWorkloadWindowConfig>;
+  /** Configurable unvalidated progression estimates keyed by canonical station id. */
+  stationProfiles?: Record<string, HyroxWorkloadStationProfileConfig>;
+  /** Planning assumption for the fastest typical race completion. */
+  shortestRaceMinutes?: number;
+  /** Planning assumption for the slowest typical race completion. */
+  longestRaceMinutes?: number;
+}
+
+/** Private HYROX workload-planning configuration stored on the event. */
+export interface HyroxWorkloadConfig {
+  version?: 1;
+  timing?: HyroxWorkloadTimingConfig;
+  dayOverrides?: Record<string, HyroxWorkloadTimingConfig>;
+  /** Canonical station id → 1–5 difficulty, or null for explicitly unscored. */
+  difficultyOverrides?: Record<string, number | null>;
+  /** Difficulty number → configurable planning multiplier. */
+  difficultyMultipliers?: Record<string, number>;
+  /** Explicitly labelled preliminary allowance used only until real break rows exist. */
+  preliminaryBreakMinutesPerShift?: number | null;
+}
+
 /** One race day of a HYROX event — each day has its own tactic */
 export interface HyroxDayPlan {
   /** SG-02 private concurrency metadata — present only in authenticated DTOs */
@@ -344,6 +391,8 @@ export interface EventDTO {
   /** Once true, saved tacticDays are the tab list — no re-seeding from event dates */
   tacticManaged?: boolean;
   hyrox: HyroxDayPlan[];
+  /** Private TL-only HYROX workload timing/difficulty planning configuration. */
+  hyroxWorkload?: HyroxWorkloadConfig;
   course: Course | null;
   /** Authenticated workspace responses may defer the large embedded course
       geometry until the Course tab needs it. These metadata fields make that

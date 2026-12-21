@@ -1490,6 +1490,7 @@ export default function HyroxTactic({ event, patch, setEvent, saving, writeClien
             writeClientId={writeClientId}
             saving={saving}
             onApplied={(next) => setEvent(next)}
+            patchEvent={patch}
           />
           <TacticIssues event={issueEvent} onNavigate={navigateToIssue} size="xs" />
           <button

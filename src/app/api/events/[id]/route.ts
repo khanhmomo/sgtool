@@ -8,6 +8,7 @@ import { logActivity } from "@/lib/activity";
 import { reconcileLoadedEvent } from "@/lib/lifecycle-engine";
 import { invalidateDashboardCache } from "@/app/api/admin/dashboard/route";
 import { withTelemetry } from "@/lib/api-telemetry";
+import { normalizeHyroxWorkloadConfig } from "@/lib/hyrox-workload";
 import {
   applyProtectedTacticWrite,
   hasProtectedTacticWrite,
@@ -21,7 +22,7 @@ const PATCHABLE = new Set([
   "status", "venue", "hotels", "transport", "schedule", "contacts", "photographers",
   "positions", "preSpots", "tactic", "tacticPublished", "tacticDays", "tacticManaged", "course", "documents", "checklist", "notes",
   "teamLeaders",
-  "hyrox", "briefing",
+  "hyrox", "hyroxWorkload", "briefing",
 ]);
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -110,6 +111,22 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
     }
     if (!invalid && typeof body.name === "string" && body.name.length > 200) invalid = "name is too long.";
     if (!invalid && typeof body.notes === "string" && body.notes.length > 100_000) invalid = "notes is too long.";
+    if (!invalid && body.hyroxWorkload !== undefined) {
+      if (!body.hyroxWorkload || typeof body.hyroxWorkload !== "object" || Array.isArray(body.hyroxWorkload)) {
+        invalid = "hyroxWorkload must be an object.";
+      } else {
+        const nestedObjectTooWide = (value: unknown, depth = 0): boolean => {
+          if (depth > 12) return true;
+          if (Array.isArray(value)) return value.some((child) => nestedObjectTooWide(child, depth + 1));
+          if (!value || typeof value !== "object") return false;
+          const entries = Object.entries(value as Record<string, unknown>);
+          return entries.length > 60 || entries.some(([, child]) => nestedObjectTooWide(child, depth + 1));
+        };
+        if (JSON.stringify(body.hyroxWorkload).length > 50_000 || Object.keys(body.hyroxWorkload as Record<string, unknown>).length > 30 || nestedObjectTooWide(body.hyroxWorkload)) {
+          invalid = "hyroxWorkload is too large.";
+        }
+      }
+    }
     if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
   }
 
@@ -246,6 +263,13 @@ async function PATCH_handler(req: Request, ctx: Ctx) {
     // Server time is the authoritative modification instant used by lazy course
     // synchronization. Client-supplied import times are therefore normalized here.
     body.course = { ...(body.course as Record<string, unknown>), updatedAt: new Date().toISOString() };
+  }
+
+  // Workload planning input is small private configuration, not tactic content.
+  // Normalize it at the API boundary so unknown variants are explicit and stale
+  // preview fingerprints track exactly the values the optimizer will use.
+  if (body.hyroxWorkload !== undefined) {
+    body.hyroxWorkload = normalizeHyroxWorkloadConfig(body.hyroxWorkload);
   }
 
   for (const [k, v] of Object.entries(body)) {

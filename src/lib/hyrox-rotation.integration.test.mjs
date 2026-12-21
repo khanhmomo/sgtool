@@ -378,4 +378,45 @@ suite("SG-10 HYROX rotation preview/apply (isolated MongoDB)", () => {
     assert(!restoredDay.jumpers || restoredDay.jumpers.length === 0, "restore did not roll back the generated jumper pool change");
     assert(restoredDay.tactic.shifts[0][8].ls[0] === "P01" && restoredDay.tactic.shifts[0][4].cover[0] === "P03", "restore lost original support roles");
   }, 30000);
+
+
+  it("rejects apply when persisted workload planning inputs change after preview and keeps them TL-private", async () => {
+    const ownerDoc = await User.create({ name: "Owner SG19", acronym: "O19", email: "o19@example.com", passwordHash: "x" });
+    const owner = { id: String(ownerDoc._id), acronym: "O19", role: "team_leader" };
+    const initialWorkload = { difficultyOverrides: { sledPush: 5 }, timing: { firstWaveStart: "08:00", expectedFinish: "22:00" } };
+    const ev = await Event.create({
+      ownerId: ownerDoc._id,
+      ownerAcronym: "O19",
+      name: "SG19 workload staleness",
+      type: "HYROX",
+      date: D1,
+      endDate: D1,
+      photographers: clone(people),
+      hyrox: [{ date: D1, callTime: "", published: false, tactic: blankTactic(1) }],
+      hyroxWorkload: clone(initialWorkload),
+    });
+    const id = String(ev._id);
+    const cfg = configFor([{ date: D1, shifts: [0] }]);
+    cfg.workload = clone(initialWorkload);
+    const preview = await previewHyroxRotationInDb(id, owner, cfg);
+    assert(preview.ok && preview.generation.ok, `SG19 preview failed: ${JSON.stringify(preview)}`);
+    assert(preview.generation.summary.workloadIntelligence, "preview did not include shared workload analysis");
+
+    await Event.findByIdAndUpdate(id, { $set: { hyroxWorkload: { ...clone(initialWorkload), difficultyOverrides: { sledPush: 4 } } } });
+    const applied = await applyHyroxRotationInDb({
+      eventId: id,
+      user: owner,
+      config: cfg,
+      previewKey: preview.previewKey,
+      resultKey: preview.generation.resultFingerprint,
+      writeClientId: "sg19client-stale",
+      writeMutationId: "sg19mutation-stale001",
+    });
+    assert(!applied.ok && applied.status === 409 && applied.conflict, `workload input change did not stale the preview: ${JSON.stringify(applied)}`);
+    const unchanged = serializeEvent(await Event.findById(id));
+    assert(unchanged.hyrox[0].tactic.shifts[0].every((s) => s.photographers.length === 0), "stale apply mutated primary assignments");
+    assert(unchanged.hyroxWorkload?.difficultyOverrides?.sledPush === 4, "private workload configuration was not persisted/read back");
+    const publicDto = serializePublicEvent(await Event.findById(id));
+    assert(!Object.prototype.hasOwnProperty.call(publicDto, "hyroxWorkload"), "TL-only workload planning configuration leaked into the public DTO");
+  }, 20000);
 });

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Copy, Lock, LockOpen, Plus, RefreshCw, Wand2, X } from "lucide-react";
 import { Button, Notice } from "@/components/ui";
 import { cn, dateRangeYmd, fmtDate } from "@/lib/utils";
-import type { EventDTO, HyroxDayPlan } from "@/types";
+import type { EventDTO, HyroxDayPlan, HyroxWorkloadConfig, HyroxWorkloadTimingConfig } from "@/types";
 import { hyroxStationsForType, normalizeHyroxStation } from "@/lib/hyrox-stations";
 import { isExternalHyroxStation } from "@/lib/hyrox-analysis";
 import {
@@ -17,6 +17,15 @@ import {
   type RotationSummary,
 } from "@/lib/hyrox-rotation";
 import { canon } from "@/lib/tactic-meta";
+import {
+  createHyroxWorkloadResolver,
+  normalizeHyroxWorkloadConfig,
+  stationKeyForIndex,
+  HYROX_STATION_LABELS,
+  DEFAULT_STATION_DIFFICULTY,
+  DEFAULT_DIFFICULTY_MULTIPLIERS,
+} from "@/lib/hyrox-workload";
+import HyroxWorkloadTable from "./HyroxWorkloadTable";
 
 const MAX_SHIFT_COUNT = 2;
 const MAX_SLOTS = 6;
@@ -70,6 +79,13 @@ function existingShiftCount(day: HyroxDayPlan | undefined) {
 
 function shiftIndexes(count: number) {
   return Array.from({ length: count }, (_, i) => i);
+}
+
+function fmtMinuteOfInterval(minute: number | null | undefined) {
+  if (minute === null || minute === undefined || !Number.isFinite(minute)) return "—";
+  const dayMark = minute >= 1440 ? "+1" : minute < 0 ? "−1" : "";
+  const normalized = ((minute % 1440) + 1440) % 1440;
+  return `${String(Math.floor(normalized / 60)).padStart(2, "0")}:${String(normalized % 60).padStart(2, "0")}${dayMark}`;
 }
 
 function initialScope(event: EventDTO, days: HyroxDayPlan[]): ScopeState {
@@ -138,11 +154,12 @@ function configFromState(input: {
   jumpers: JumperState;
   locks: LockState;
   options: RotationConfig["options"];
+  workload: HyroxWorkloadConfig;
   event: EventDTO;
   days: HyroxDayPlan[];
   shooting: number[];
 }): RotationConfig {
-  const { scope, photos, stationDefaults, coverageOverrides, jumpers, locks, options, event, days, shooting } = input;
+  const { scope, photos, stationDefaults, coverageOverrides, jumpers, locks, options, workload, event, days, shooting } = input;
   const units = scopeUnits(scope);
   const validUnits = new Set(units.map((unit) => rotationUnitKey(unit.date, unit.shift)));
   const scopeConfig = Object.entries(scope)
@@ -193,6 +210,7 @@ function configFromState(input: {
       return { date, shift: Number(shift), stationIndex: Number(stationIndex), photographers };
     }),
     options,
+    workload,
   });
 }
 
@@ -238,12 +256,14 @@ export default function HyroxRotationGenerator({
   writeClientId,
   saving,
   onApplied,
+  patchEvent,
 }: {
   event: EventDTO;
   days: HyroxDayPlan[];
   writeClientId: string;
   saving: boolean;
   onApplied: (event: EventDTO) => void;
+  patchEvent: (fields: Partial<EventDTO>) => Promise<boolean>;
 }) {
   const stations = useMemo(() => hyroxStationsForType(event.type), [event.type]);
   const shooting = useMemo(
@@ -271,9 +291,14 @@ export default function HyroxRotationGenerator({
     avoidSameDayRepeats: true,
     avoidSeparateRepeats: true,
     balanceWorkload: true,
+    balanceWorkingHours: true,
+    balanceWeightedWorkload: true,
+    avoidHardStationSequences: true,
     preferEquipmentFit: true,
     preserveExisting: true,
   });
+  const [workload, setWorkload] = useState<HyroxWorkloadConfig>(() => normalizeHyroxWorkloadConfig(event.hyroxWorkload));
+  const [workloadSaveState, setWorkloadSaveState] = useState<"idle" | "queued">("idle");
   const [expandedPhoto, setExpandedPhoto] = useState("");
   const [jumperEditorDate, setJumperEditorDate] = useState("");
   const [preview, setPreview] = useState<PreviewState | null>(null);
@@ -286,6 +311,7 @@ export default function HyroxRotationGenerator({
   // server commits but before the response arrives, retrying Apply must reuse
   // this ID so the SG-02 writer can recognize the exact same mutation.
   const applyMutationIdRef = useRef("");
+  const workloadSaveSeqRef = useRef(0);
 
   const initialize = () => {
     setScope(initialScope(event, days));
@@ -299,9 +325,14 @@ export default function HyroxRotationGenerator({
       avoidSameDayRepeats: true,
       avoidSeparateRepeats: true,
       balanceWorkload: true,
+      balanceWorkingHours: true,
+      balanceWeightedWorkload: true,
+      avoidHardStationSequences: true,
       preferEquipmentFit: true,
       preserveExisting: true,
     });
+    setWorkload(normalizeHyroxWorkloadConfig(event.hyroxWorkload));
+    setWorkloadSaveState("idle");
     setExpandedPhoto("");
     setJumperEditorDate("");
     setStage("configure");
@@ -328,13 +359,119 @@ export default function HyroxRotationGenerator({
   const effectiveSlots = useCallback((date: string, shift: number, stationIndex: number) =>
     coverageOverrides[rotationCellKey(date, shift, stationIndex)] ?? Number(stationDefaults[stationIndex] || 0),
   [coverageOverrides, stationDefaults]);
+  const persistedWorkload = useMemo(() => normalizeHyroxWorkloadConfig(event.hyroxWorkload), [event.hyroxWorkload]);
   const config = useMemo(
-    () => configFromState({ scope, photos, stationDefaults, coverageOverrides, jumpers, locks, options, event, days, shooting }),
-    [scope, photos, stationDefaults, coverageOverrides, jumpers, locks, options, event, days, shooting]
+    () => configFromState({ scope, photos, stationDefaults, coverageOverrides, jumpers, locks, options, workload, event, days, shooting }),
+    [scope, photos, stationDefaults, coverageOverrides, jumpers, locks, options, workload, event, days, shooting]
   );
-  const configFingerprint = useMemo(() => canon(config), [config]);
+  // The server fingerprint includes both the explicit generation input and the
+  // persisted workload basis. Mirroring that dependency here invalidates the
+  // preview immediately when assumptions are saved or changed elsewhere, rather
+  // than letting Apply discover the stale basis only after a server round trip.
+  const configFingerprint = useMemo(() => canon({ config, persistedWorkload }), [config, persistedWorkload]);
   const previewCurrent = !!preview && preview.configFingerprint === configFingerprint;
-  const canApply = !!preview?.generation.ok && previewCurrent && !applied && !saving && !busy;
+
+  const workloadDirty = useMemo(() => canon(normalizeHyroxWorkloadConfig(workload)) !== canon(persistedWorkload), [workload, persistedWorkload]);
+  const canApply = !!preview?.generation.ok && previewCurrent && !workloadDirty && !applied && !saving && !busy;
+  const workloadTiming = workload.timing || {};
+  const updateWorkloadTiming = (key: keyof HyroxWorkloadTimingConfig, value: string | number) => {
+    setWorkload((cur) => ({
+      ...cur,
+      timing: { ...(cur.timing || {}), [key]: value },
+    }));
+    setWorkloadSaveState("idle");
+  };
+  const updateWorkload = (patch: Partial<HyroxWorkloadConfig>) => {
+    setWorkload((cur) => ({ ...cur, ...patch }));
+    setWorkloadSaveState("idle");
+  };
+  const setDifficultyOverride = (key: string, value: string) => {
+    setWorkload((cur) => {
+      const next = { ...(cur.difficultyOverrides || {}) };
+      if (value === "default") delete next[key];
+      else if (value === "unscored") next[key] = null;
+      else next[key] = Number(value);
+      return { ...cur, difficultyOverrides: next };
+    });
+    setWorkloadSaveState("idle");
+  };
+  const updateDayTiming = (date: string, key: keyof HyroxWorkloadTimingConfig, value: string) => {
+    setWorkload((cur) => {
+      const overrides = { ...(cur.dayOverrides || {}) };
+      const current = { ...(overrides[date] || {}), [key]: value };
+      const meaningful = Object.values(current).some((entry) => {
+        if (entry === undefined || entry === "") return false;
+        if (Array.isArray(entry)) return entry.length > 0;
+        if (entry && typeof entry === "object") return Object.keys(entry).length > 0;
+        return true;
+      });
+      if (meaningful) overrides[date] = current;
+      else delete overrides[date];
+      return { ...cur, dayOverrides: overrides };
+    });
+    setWorkloadSaveState("idle");
+  };
+  const clearDayTiming = (date: string) => {
+    setWorkload((cur) => {
+      const overrides = { ...(cur.dayOverrides || {}) };
+      delete overrides[date];
+      return { ...cur, dayOverrides: overrides };
+    });
+    setWorkloadSaveState("idle");
+  };
+  const setDifficultyMultiplier = (difficulty: number, value: number) => {
+    if (!Number.isFinite(value) || value < 0.1 || value > 5) return;
+    setWorkload((cur) => ({
+      ...cur,
+      difficultyMultipliers: { ...(cur.difficultyMultipliers || {}), [String(difficulty)]: Math.round(value * 100) / 100 },
+    }));
+    setWorkloadSaveState("idle");
+  };
+  const setProfileRatio = (key: string, edge: "startRatio" | "endRatio", percent: number) => {
+    setWorkload((cur) => {
+      const profiles = { ...(cur.timing?.stationProfiles || {}) };
+      profiles[key] = { ...(profiles[key] || {}), [edge]: Math.max(0, Math.min(100, percent)) / 100 };
+      return { ...cur, timing: { ...(cur.timing || {}), stationProfiles: profiles } };
+    });
+    setWorkloadSaveState("idle");
+  };
+  const setCoverageWindow = (key: string, edge: "start" | "end", value: string) => {
+    setWorkload((cur) => {
+      const coverage = { ...(cur.timing?.stationCoverage || {}) };
+      const current = { ...(coverage[key] || {}), [edge]: value };
+      if (!current.start && !current.end) delete coverage[key];
+      else coverage[key] = current;
+      return { ...cur, timing: { ...(cur.timing || {}), stationCoverage: coverage } };
+    });
+    setWorkloadSaveState("idle");
+  };
+  const saveWorkloadToEvent = () => {
+    // Reuse the workspace's normal serialized PATCH queue. This keeps the
+    // small private planning object inside the established save flow instead
+    // of introducing a second independent save protocol or optimistic echo.
+    const seq = ++workloadSaveSeqRef.current;
+    setWorkloadSaveState("queued");
+    void patchEvent({ hyroxWorkload: normalizeHyroxWorkloadConfig(workload) }).finally(() => {
+      if (workloadSaveSeqRef.current === seq) setWorkloadSaveState("idle");
+    });
+  };
+  const breaksConfigured = useMemo(() => days.some((day) => {
+    for (const shift of day.tactic?.shifts || []) {
+      for (const station of shift) {
+        if ((station.breaks || []).some((row) => row.start || row.end)) return true;
+      }
+    }
+    for (const table of day.tactic?.breaks || []) {
+      for (const rows of Object.values(table?.rows || {})) {
+        if ((rows || []).some((row) => row.start || row.end || row.cover)) return true;
+      }
+    }
+    return false;
+  }), [days]);
+  const workloadResolver = useMemo(
+    () => createHyroxWorkloadResolver({ ...event, hyrox: days }, normalizeHyroxWorkloadConfig(workload)),
+    [event, days, workload]
+  );
 
   const updatePhoto = (tag: string, update: (cur: PhotoState[string]) => PhotoState[string]) => {
     setPhotos((cur) => ({ ...cur, [tag]: update(cur[tag]) }));
@@ -728,6 +865,186 @@ export default function HyroxRotationGenerator({
                       </div>
                     </Section>
 
+                    <Section
+                      title="Working Hours & Difficulty"
+                      hint="Planning estimates used by the optimizer and workload review. Defaults are editable assumptions, not validated HYROX athlete-timing measurements."
+                      action={(
+                        <button
+                          type="button"
+                          disabled={!workloadDirty || saving}
+                          onClick={saveWorkloadToEvent}
+                          className="min-h-8 rounded-md border border-blue-200 bg-blue-50 px-2 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                          title={workloadDirty ? "Save these private assumptions to the event" : workloadSaveState === "queued" ? "Assumptions are in the workspace save queue" : "No unsaved assumption changes"}
+                        >{workloadDirty ? "Save assumptions" : workloadSaveState === "queued" ? "Save queued" : "Saved"}</button>
+                      )}
+                    >
+                      <div className="space-y-3 px-4 py-3">
+                        <div className="grid grid-cols-2 gap-2">
+                          {([
+                            ["firstWaveStart", "First wave"],
+                            ["lastWaveStart", "Last wave"],
+                            ["expectedFinish", "Event finish"],
+                            ["handoverTime", "Shift handover"],
+                          ] as const).map(([key, label]) => (
+                            <label key={key} className="min-w-0 text-xs font-semibold text-slate-600">
+                              {label}
+                              <input
+                                type="time"
+                                value={String(workloadTiming[key] || "")}
+                                onChange={(e) => updateWorkloadTiming(key, e.target.value)}
+                                className="mt-1 h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="text-xs font-semibold text-slate-600">
+                            Fastest race (min)
+                            <input type="number" min={30} max={360} value={workloadTiming.shortestRaceMinutes ?? 60} onChange={(e) => updateWorkloadTiming("shortestRaceMinutes", Number(e.target.value))} className="mt-1 h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-800 outline-none focus:border-blue-500" />
+                          </label>
+                          <label className="text-xs font-semibold text-slate-600">
+                            Slowest race (min)
+                            <input type="number" min={30} max={480} value={workloadTiming.longestRaceMinutes ?? 180} onChange={(e) => updateWorkloadTiming("longestRaceMinutes", Number(e.target.value))} className="mt-1 h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-800 outline-none focus:border-blue-500" />
+                          </label>
+                        </div>
+                        <div className={cn("rounded-md px-2.5 py-2 text-xs leading-snug", breaksConfigured ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900")}>
+                          {breaksConfigured
+                            ? "Break rows are configured; net working hours deduct applicable merged break intervals."
+                            : "Breaks not configured — net working hours are provisional until actual break rows exist."}
+                        </div>
+                        <label className="block text-xs font-semibold text-slate-600">
+                          Explicit preliminary break allowance per shift (minutes)
+                          <input
+                            type="number"
+                            min={0}
+                            max={240}
+                            value={workload.preliminaryBreakMinutesPerShift ?? ""}
+                            placeholder="No preliminary allowance"
+                            onChange={(e) => updateWorkload({ preliminaryBreakMinutesPerShift: e.target.value === "" ? null : Number(e.target.value) })}
+                            className="mt-1 h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-800 outline-none focus:border-blue-500"
+                          />
+                          <span className="mt-1 block font-normal leading-snug text-slate-500">Clearly labelled planning allowance only; actual break rows replace it.</span>
+                        </label>
+                        <div className="grid gap-2 text-sm leading-snug text-slate-700">
+                          {([
+                            ["balanceWorkingHours", "Balance net working hours"],
+                            ["balanceWeightedWorkload", "Balance weighted workload score"],
+                            ["avoidHardStationSequences", "Avoid consecutive difficult stations"],
+                          ] as const).map(([key, label]) => (
+                            <label key={key} className="flex min-h-8 items-start gap-2">
+                              <input type="checkbox" checked={!!options[key]} onChange={(e) => setOptions((cur) => ({ ...cur, [key]: e.target.checked }))} className="mt-1 h-4 w-4 shrink-0 accent-blue-600" />
+                              <span>{label}</span>
+                            </label>
+                          ))}
+                        </div>
+                        <details className="rounded-lg border border-slate-200 bg-slate-50">
+                          <summary className="min-h-10 cursor-pointer px-3 py-2 text-sm font-bold text-slate-800">Advanced station timing & difficulty</summary>
+                          <div className="overflow-x-auto border-t border-slate-200 px-2 py-2">
+                            <table className="w-full min-w-[820px] text-left text-xs">
+                              <thead className="uppercase tracking-wide text-slate-500">
+                                <tr><th className="px-2 py-1.5">Station</th><th className="px-2 py-1.5">Difficulty</th><th className="px-2 py-1.5">Coverage start</th><th className="px-2 py-1.5">Coverage end</th><th className="px-2 py-1.5">Progress %</th><th className="px-2 py-1.5">Estimate</th></tr>
+                              </thead>
+                              <tbody>
+                                {stations.map((station, stationIndex) => {
+                                  const key = stationKeyForIndex(stationIndex);
+                                  if (!key) return null;
+                                  const outsidePrimary = isExternalHyroxStation(station);
+                                  const override = workload.difficultyOverrides?.[key];
+                                  const effective = override === null ? null : override ?? DEFAULT_STATION_DIFFICULTY[key];
+                                  const coverage = workload.timing?.stationCoverage?.[key] || {};
+                                  const resolved = workloadResolver.assignment(range[0] || event.date, 0, stationIndex, stations[stationIndex]);
+                                  return (
+                                    <tr key={key} className="border-t border-slate-200">
+                                      <th className="px-2 py-1.5 font-bold text-slate-800">
+                                        {HYROX_STATION_LABELS[key]}
+                                        {outsidePrimary && <span className="ml-1 rounded bg-slate-100 px-1 py-0.5 text-[10px] font-bold uppercase text-slate-600">outside primary rotation</span>}
+                                      </th>
+                                      <td className="px-2 py-1.5">
+                                        <select value={override === null ? "unscored" : override === undefined ? "default" : String(override)} onChange={(e) => setDifficultyOverride(key, e.target.value)} className="h-8 w-28 rounded border border-slate-300 bg-white px-1.5 text-xs text-slate-800" aria-label={`${HYROX_STATION_LABELS[key]} difficulty`}>
+                                          <option value="default">Default{DEFAULT_STATION_DIFFICULTY[key] ? ` ${DEFAULT_STATION_DIFFICULTY[key]}` : " unscored"}</option>
+                                          {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}{n >= 4 ? " hard" : ""}</option>)}
+                                          <option value="unscored">Explicitly unscored</option>
+                                        </select>
+                                        {effective === null && <span className="ml-1 text-[10px] font-bold uppercase text-amber-700">unscored</span>}
+                                      </td>
+                                      <td className="px-2 py-1.5"><input type="time" value={coverage.start || ""} onChange={(e) => setCoverageWindow(key, "start", e.target.value)} className="h-8 rounded border border-slate-300 bg-white px-1 text-xs text-slate-800" aria-label={`${HYROX_STATION_LABELS[key]} coverage start`} /></td>
+                                      <td className="px-2 py-1.5"><input type="time" value={coverage.end || ""} onChange={(e) => setCoverageWindow(key, "end", e.target.value)} className="h-8 rounded border border-slate-300 bg-white px-1 text-xs text-slate-800" aria-label={`${HYROX_STATION_LABELS[key]} coverage end`} /></td>
+                                      <td className="px-2 py-1.5 whitespace-nowrap">
+                                        {(["startRatio", "endRatio"] as const).map((edge) => {
+                                          const ratio = workload.timing?.stationProfiles?.[key]?.[edge];
+                                          return (
+                                            <input key={edge} type="number" min={0} max={100} value={Math.round(Number(ratio ?? 0) * 100)} onChange={(e) => setProfileRatio(key, edge, Number(e.target.value))} className="mr-1 h-8 w-16 rounded border border-slate-300 bg-white px-1 text-xs text-slate-800" aria-label={`${HYROX_STATION_LABELS[key]} ${edge === "startRatio" ? "arrival start" : "arrival end"} percent`} />
+                                          );
+                                        })}
+                                      </td>
+                                      <td className="px-2 py-1.5 whitespace-nowrap text-slate-600">
+                                        {resolved.stationWindow ? `${fmtMinuteOfInterval(resolved.stationWindow.start)}–${fmtMinuteOfInterval(resolved.stationWindow.end)}` : "Unknown"}
+                                        <span className={cn("ml-1 rounded px-1 py-0.5 text-[10px] font-bold uppercase", resolved.timingSource === "manual" ? "bg-emerald-100 text-emerald-700" : resolved.timingSource === "missing" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-700")}>{resolved.timingSource === "manual" ? "manual" : resolved.timingSource === "missing" ? "missing" : "estimate"}</span>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                            <div className="border-t border-slate-200 px-2 py-2">
+                              <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-500">Difficulty workload weights</p>
+                              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+                                {[1, 2, 3, 4, 5].map((difficulty) => (
+                                  <label key={difficulty} className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                                    D{difficulty} ×
+                                    <input
+                                      type="number"
+                                      min={0.1}
+                                      max={5}
+                                      step={0.05}
+                                      value={Number(workload.difficultyMultipliers?.[String(difficulty)] ?? DEFAULT_DIFFICULTY_MULTIPLIERS[String(difficulty)])}
+                                      onChange={(e) => { if (e.target.value !== "") setDifficultyMultiplier(difficulty, Number(e.target.value)); }}
+                                      className="mt-0.5 h-8 w-full rounded border border-slate-300 bg-white px-1 text-xs font-normal text-slate-800"
+                                      aria-label={`Difficulty ${difficulty} workload multiplier`}
+                                    />
+                                  </label>
+                                ))}
+                              </div>
+                              <p className="mt-1 text-[11px] leading-snug text-slate-500">Planning weights only — they are not hours, fatigue measurements or validated scores.</p>
+                            </div>
+                            <p className="px-2 py-2 text-[11px] leading-snug text-slate-500">Exact coverage entries override the editable progression estimate. Progress percentages are the editable unvalidated athlete-progression planning profile: 0% is race start and 100% is race finish. Blank coverage fields use the disclosed estimate; incomplete inputs are labelled rather than silently invented. Farmers Carry and LS Arch remain outside generated primary rotation even when a manual-work difficulty override is provided.</p>
+                          </div>
+                        </details>
+                        <details className="rounded-lg border border-slate-200 bg-slate-50">
+                          <summary className="min-h-10 cursor-pointer px-3 py-2 text-sm font-bold text-slate-800">Day-specific timing overrides</summary>
+                          <div className="space-y-2 border-t border-slate-200 px-3 py-3">
+                            {range.map((date) => {
+                              const override = workload.dayOverrides?.[date] || {};
+                              const active = !!workload.dayOverrides?.[date];
+                              return (
+                                <div key={date} className="rounded-md bg-white p-2 ring-1 ring-slate-200">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-xs font-bold text-slate-800">{fmtDate(date)}{active ? " · override" : " · event defaults"}</p>
+                                    {active && <button type="button" onClick={() => clearDayTiming(date)} className="min-h-7 rounded px-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-100">Clear</button>}
+                                  </div>
+                                  <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                    {([
+                                      ["firstWaveStart", "First"],
+                                      ["lastWaveStart", "Last"],
+                                      ["expectedFinish", "Finish"],
+                                      ["handoverTime", "Handover"],
+                                    ] as const).map(([key, label]) => (
+                                      <label key={key} className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                                        {label}
+                                        <input type="time" value={String(override[key] || "")} onChange={(e) => updateDayTiming(date, key, e.target.value)} className="mt-0.5 h-8 w-full rounded border border-slate-300 bg-white px-1 text-xs font-normal text-slate-800" aria-label={`${fmtDate(date)} ${label} override`} />
+                                      </label>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            <p className="text-[11px] leading-snug text-slate-500">Blank day fields inherit the event timing above. Values are literal event-local civil times; an end before its start intentionally crosses midnight.</p>
+                          </div>
+                        </details>
+                        {workloadDirty && <p className="text-xs font-semibold leading-snug text-amber-700">Unsaved assumption changes affect the preview fingerprint. Save them for reuse, then regenerate before applying.</p>}
+                      </div>
+                    </Section>
+
                     <Section title="Advanced rotation preferences" hint="Advisory goals used after hard constraints are satisfied.">
                       <div className="px-4 py-3">
                         <div className="grid gap-x-4 gap-y-2 text-sm leading-snug text-slate-700 sm:grid-cols-2 xl:grid-cols-1">
@@ -735,7 +1052,7 @@ export default function HyroxRotationGenerator({
                             ["avoidConsecutiveDays", "Avoid consecutive-day repeats"],
                             ["avoidSameDayRepeats", "Avoid same-day shift repeats"],
                             ["avoidSeparateRepeats", "Avoid separated repeats"],
-                            ["balanceWorkload", "Balance planned workload"],
+                            ["balanceWorkload", "Balance assignment counts (legacy)"],
                             ["preferEquipmentFit", "Prefer verified Station fit"],
                             ["preserveExisting", "Prefer unchanged assignments"],
                           ] as const).map(([key, label]) => (
@@ -1052,7 +1369,7 @@ export default function HyroxRotationGenerator({
 
                           <section className="rounded-lg border border-slate-200 bg-white">
                             <div className="border-b border-slate-100 px-4 py-3">
-                              <h3 className="text-sm font-bold text-slate-800">Conflicts, publication impact & workload</h3>
+                              <h3 className="text-sm font-bold text-slate-800">Publication impact, constraints & workload intelligence</h3>
                             </div>
                             <div className="px-4 py-3">
                               {preview.generation.summary.affectedPublishedDays.length > 0 && (
@@ -1060,40 +1377,41 @@ export default function HyroxRotationGenerator({
                                   Applying changes {preview.generation.summary.affectedPublishedDays.map(fmtDate).join(", ")} which is already published. Photographer-visible content may change immediately. Publication flags remain unchanged and nothing is automatically published.
                                 </Notice>
                               )}
-                              <div className="grid gap-4 xl:grid-cols-[minmax(260px,0.8fr)_minmax(420px,1.2fr)]">
+                              <div className="grid gap-4">
                                 <div className="space-y-2 text-sm leading-relaxed text-slate-700">
+                                  {workloadDirty && (
+                                    <Notice kind="info" className="text-xs leading-snug">
+                                      Working-hours or difficulty assumptions have unsaved changes. Save them in Configure and regenerate before Apply so the applied tactic analysis uses the same inputs.
+                                    </Notice>
+                                  )}
                                   <p><b>{preview.generation.summary.filledSlots}/{preview.generation.summary.targetSlots}</b> target slots filled · <b>{preview.generation.summary.changedCells}</b> changed cells · <b>{preview.generation.summary.lockedCells}</b> locked cells preserved</p>
                                   <p>Soft repeats: same-day shift {preview.generation.summary.soft.sameDayStationRepeats} · consecutive-day {preview.generation.summary.soft.consecutiveDayStationRepeats} · separated {preview.generation.summary.soft.separateDayStationRepeats}</p>
                                   <p>Station fit of generated slots: green {preview.generation.summary.soft.equipmentGreen} · yellow {preview.generation.summary.soft.equipmentYellow} · red {preview.generation.summary.soft.equipmentRed} · unknown {preview.generation.summary.soft.equipmentUnknown}</p>
+                                  {preview.generation.summary.optimization && (
+                                    <p className="rounded-md bg-blue-50 px-2 py-1.5 text-xs leading-snug text-blue-800">
+                                      {preview.generation.summary.optimization.note}
+                                      {preview.generation.summary.optimization.beforeNetSpreadMinutes !== null && preview.generation.summary.optimization.afterNetSpreadMinutes !== null && (
+                                        <> Net-time spread {preview.generation.summary.optimization.beforeNetSpreadMinutes}m → {preview.generation.summary.optimization.afterNetSpreadMinutes}m.</>
+                                      )}
+                                      {" "}{preview.generation.summary.optimization.evaluations} bounded evaluations · {preview.generation.summary.optimization.acceptedChanges} accepted changes.
+                                    </p>
+                                  )}
+                                  <details className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs">
+                                    <summary className="cursor-pointer font-bold text-slate-700">Assignment counts (legacy comparison)</summary>
+                                    <div className="mt-2 max-h-40 overflow-y-auto">
+                                      {preview.generation.summary.workload.map((row) => (
+                                        <p key={row.tag} className="flex justify-between gap-3 border-t border-slate-200 py-1 first:border-t-0"><b>{row.tag}</b><span>{row.primary} primary · {row.generated} generated · {row.support} support</span></p>
+                                      ))}
+                                    </div>
+                                  </details>
                                   <p className="text-xs leading-snug text-slate-500">Hard constraints are enforced exactly, so generated valid previews have no unfilled target positions. If constraints are impossible, the conflict list explains the cause instead of forcing a partial plan.</p>
                                 </div>
-                                <div className="rounded-lg border border-slate-200">
-                                  <div className="max-h-[55vh] overflow-y-auto md:hidden">
-                                    {preview.generation.summary.workload.map((row) => (
-                                      <div key={row.tag} className="border-t border-slate-100 px-3 py-2 first:border-t-0">
-                                        <div className="flex items-center justify-between gap-3">
-                                          <span className="font-bold text-slate-800">{row.tag}</span>
-                                          <span className="text-xs font-semibold text-slate-500">{row.generated} generated</span>
-                                        </div>
-                                        <dl className="mt-2 grid grid-cols-3 gap-2 text-center text-xs">
-                                          <div className="rounded bg-slate-50 px-1 py-1.5"><dt className="font-semibold uppercase tracking-wide text-slate-500">Primary</dt><dd className="mt-0.5 font-bold text-slate-800">{row.primary}</dd></div>
-                                          <div className="rounded bg-blue-50 px-1 py-1.5"><dt className="font-semibold uppercase tracking-wide text-blue-700">Generated</dt><dd className="mt-0.5 font-bold text-slate-800">{row.generated}</dd></div>
-                                          <div className="rounded bg-slate-50 px-1 py-1.5"><dt className="font-semibold uppercase tracking-wide text-slate-500">Support</dt><dd className="mt-0.5 font-bold text-slate-800">{row.support}</dd></div>
-                                        </dl>
-                                      </div>
-                                    ))}
-                                  </div>
-                                  <div className="hidden max-h-[45vh] overflow-auto md:block">
-                                    <table className="w-full min-w-[520px] text-left text-sm">
-                                      <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-wide text-slate-500 shadow-[0_1px_0] shadow-slate-200"><tr><th className="px-3 py-2">Photographer</th><th className="py-2">Primary</th><th className="py-2">Generated</th><th className="py-2">Support/LS/cover</th></tr></thead>
-                                      <tbody>
-                                        {preview.generation.summary.workload.map((row) => (
-                                          <tr key={row.tag} className="border-t border-slate-100"><td className="px-3 py-2 font-bold text-slate-800">{row.tag}</td><td className="py-2">{row.primary}</td><td className="py-2">{row.generated}</td><td className="py-2">{row.support}</td></tr>
-                                        ))}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                  <p className="border-t border-slate-100 px-3 py-2 text-xs text-slate-500">Scroll within the workload list to access all {preview.generation.summary.workload.length} photographers.</p>
+                                <div className="min-w-0">
+                                  {preview.generation.summary.workloadIntelligence ? (
+                                    <HyroxWorkloadTable analysis={preview.generation.summary.workloadIntelligence} compact />
+                                  ) : (
+                                    <Notice kind="info" className="text-sm">Workload intelligence is unavailable for this preview. Regenerate with the current application version.</Notice>
+                                  )}
                                 </div>
                               </div>
                             </div>

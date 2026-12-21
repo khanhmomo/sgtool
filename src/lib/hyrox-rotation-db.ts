@@ -121,7 +121,7 @@ export async function applyHyroxRotationInDb(input: {
       ok: false,
       status: 409,
       conflict: true,
-      error: "The event roster or HYROX tactic changed after this rotation preview was generated. Generate a fresh preview before applying.",
+      error: "The event roster, HYROX tactic or workload planning inputs changed after this rotation preview was generated. Generate a fresh preview before applying.",
     };
   }
 

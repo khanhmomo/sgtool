@@ -241,6 +241,28 @@ describe("HYROX deterministic rotation generator", () => {
     expect(rotationBasisFingerprint(e, cfg)).toBe(rotationBasisFingerprint(e, cfg));
   });
 
+  it("leaves unselected days and unselected shifts unchanged", () => {
+    const people = roster(8);
+    const d1 = day(D1, 2);
+    const d2 = day(D2, 2);
+    d1.tactic.shifts[1][0].photographers = ["AA"];
+    d1.tactic.shifts[1][0].note = "unselected shift note";
+    d2.tactic.shifts[0][1].photographers = ["BB"];
+    d2.tactic.shifts[1][2].photographers = ["CC"];
+    d2.tactic.shifts[1][2].ls = ["DD"];
+    d2.tactic.switchGroups = [{ id: "keep-sw", name: "Keep", photographers: ["AA"], stations: ["SkiErg"] }];
+    const beforeShift = JSON.parse(JSON.stringify(d1.tactic.shifts[1]));
+    const beforeDay2 = JSON.parse(JSON.stringify(d2.tactic));
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    const result = generateHyroxRotation(event({ photographers: people, days: [d1, d2], endDate: D2 }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    const out1 = result.hyrox.find((d) => d.date === D1)!;
+    const out2 = result.hyrox.find((d) => d.date === D2)!;
+    expect(out1.tactic.shifts[1]).toEqual(beforeShift);
+    expect(out2.tactic).toEqual(beforeDay2);
+    expect(result.changedDates).not.toContain(D2);
+  });
+
   it("uses unselected prior-day assignments as repetition context", () => {
     const people = roster(8);
     const prior = day(D1);
@@ -412,5 +434,148 @@ describe("HYROX rotation operational refinements", () => {
     const result = generateHyroxRotation(event({ photographers: people, days: [day(D1)] }), cfg);
     expect(result.ok).toBe(false);
     expect(result.problems.some((p) => p.code === "insufficient-photographers")).toBe(true);
+  });
+});
+
+
+describe("SG-19 workload-aware rotation optimization", () => {
+  const benchDates = ["2026-06-20", "2026-06-21", "2026-06-22", "2026-06-23"];
+  function benchEventAndConfig(people: Photographer[], mode: "legacy-count" | "workload-aware") {
+    const ev = event({ photographers: people, days: benchDates.map((date) => day(date, 2)), endDate: benchDates[3] });
+    const cfg = configFor(people, benchDates.map((date) => ({ date, shifts: [0, 1] })), {
+      stations: SHOOTING.map((stationIndex) => ({ stationIndex, required: false, slots: 1 })),
+    });
+    cfg.options.preferEquipmentFit = false;
+    cfg.options.preserveExisting = false;
+    cfg.options.balanceWorkingHours = mode === "workload-aware";
+    cfg.options.balanceWeightedWorkload = mode === "workload-aware";
+    cfg.options.avoidHardStationSequences = mode === "workload-aware";
+    return { ev, cfg };
+  }
+
+  it("improves net-time and difficulty-weighted fairness without reducing coverage", () => {
+    const people = roster(16);
+    const legacyInput = benchEventAndConfig(people, "legacy-count");
+    const awareInput = benchEventAndConfig(people, "workload-aware");
+    const legacy = generateHyroxRotation(legacyInput.ev, legacyInput.cfg);
+    const aware = generateHyroxRotation(awareInput.ev, awareInput.cfg);
+    expect(legacy.ok, JSON.stringify(legacy.problems)).toBe(true);
+    expect(aware.ok, JSON.stringify(aware.problems)).toBe(true);
+    expect(aware.summary.filledSlots).toBe(legacy.summary.filledSlots);
+    expect(aware.summary.soft.sameDayStationRepeats).toBeLessThanOrEqual(legacy.summary.soft.sameDayStationRepeats);
+    expect(aware.summary.soft.consecutiveDayStationRepeats).toBeLessThanOrEqual(legacy.summary.soft.consecutiveDayStationRepeats);
+    expect(aware.summary.workloadIntelligence?.stats.netSpreadMinutes ?? Infinity)
+      .toBeLessThan(legacy.summary.workloadIntelligence?.stats.netSpreadMinutes ?? Infinity);
+    expect(aware.summary.workloadIntelligence?.stats.weightedSpreadCentiminutes ?? Infinity)
+      .toBeLessThan(legacy.summary.workloadIntelligence?.stats.weightedSpreadCentiminutes ?? Infinity);
+    expect(aware.summary.optimization?.strategy).toBe("bounded-deterministic-refinement");
+  });
+
+  it("includes locked assignment workload while leaving the lock unchanged", () => {
+    const people = roster(8);
+    const d = day(D1);
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    cfg.locks = [{ date: D1, shift: 0, stationIndex: 1, photographers: ["AA"] }];
+    const result = generateHyroxRotation(event({ photographers: people, days: [d] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(assigned(result, D1, 0, 1)).toEqual(["AA"]);
+    const row = result.summary.workloadIntelligence?.rows.find((r) => r.tag === "AA");
+    expect(row?.netMinutes).toBeGreaterThan(0);
+    expect(row?.hardAssignments).toBe(1);
+  });
+
+  it("returns analysis identical to the shared calculation engine for identical inputs", async () => {
+    const { calculateHyroxWorkload } = await import("@/lib/hyrox-workload");
+    const people = roster(8);
+    const ev = event({ photographers: people, days: [day(D1)] });
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    const result = generateHyroxRotation(ev, cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    const participation = cfg.photographers.map((p) => ({ tag: p.tag, eligible: p.eligible, unavailable: p.unavailable, jumperDates: [] }));
+    const scopeUnits = [{ date: D1, shift: 0 }];
+    const recalculated = calculateHyroxWorkload({ ...ev, hyrox: result.hyrox }, {
+      config: cfg.workload,
+      participation,
+      scopeUnits,
+    });
+    expect(recalculated).toEqual(result.summary.workloadIntelligence);
+  });
+
+  it("uses persisted event workload configuration when the generation request omits it", () => {
+    const people = roster(8);
+    const baseEvent = event({ photographers: people, days: [day(D1)] });
+    const ev = { ...baseEvent, hyroxWorkload: { timing: { firstWaveStart: "09:00" }, difficultyOverrides: { sledPush: 4 } } };
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    delete cfg.workload;
+    const result = generateHyroxRotation(ev, cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(result.summary.workloadIntelligence?.config.timing?.firstWaveStart).toBe("09:00");
+    expect(result.summary.workloadIntelligence?.config.difficultyOverrides?.sledPush).toBe(4);
+  });
+
+  it("changes the protected preview basis when workload-relevant inputs change", () => {
+    const people = roster(8);
+    const ev = event({ photographers: people, days: [day(D1)] });
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    const base = rotationBasisFingerprint(ev, cfg);
+    const changedDifficulty = structuredClone(cfg);
+    changedDifficulty.workload = { difficultyOverrides: { sledPush: 4 } };
+    expect(rotationBasisFingerprint(ev, changedDifficulty)).not.toBe(base);
+    const changedTiming = structuredClone(cfg);
+    changedTiming.workload = { timing: { firstWaveStart: "09:00" } };
+    expect(rotationBasisFingerprint(ev, changedTiming)).not.toBe(base);
+    const changedEvent = { ...ev, hyroxWorkload: { difficultyOverrides: { wallBall: 5 } } };
+    expect(rotationBasisFingerprint(changedEvent, cfg)).not.toBe(base);
+  });
+
+  it("reduces consecutive difficult-station exposure when feasible", () => {
+    const people = roster(16);
+    const make = (avoid: boolean) => {
+      const input = benchEventAndConfig(people, "legacy-count");
+      input.cfg.options.avoidConsecutiveDays = false;
+      input.cfg.options.avoidSameDayRepeats = false;
+      input.cfg.options.avoidSeparateRepeats = false;
+      input.cfg.options.balanceWorkload = false;
+      input.cfg.options.balanceWorkingHours = false;
+      input.cfg.options.balanceWeightedWorkload = false;
+      input.cfg.options.avoidHardStationSequences = avoid;
+      return generateHyroxRotation(input.ev, input.cfg);
+    };
+    const hard = new Set([1, 2, 7]);
+    const hardToHard = (result: ReturnType<typeof generateHyroxRotation>) => result.cells
+      .filter((cell) => cell.shift === 0 && hard.has(cell.stationIndex))
+      .reduce((count, cell) => count + cell.after.filter((tag) =>
+        result.cells.some((other) => other.date === cell.date && other.shift === 1 && hard.has(other.stationIndex) && other.after.includes(tag))
+      ).length, 0);
+    const baseline = make(false);
+    const aware = make(true);
+    expect(baseline.ok, JSON.stringify(baseline.problems)).toBe(true);
+    expect(aware.ok, JSON.stringify(aware.problems)).toBe(true);
+    expect(hardToHard(baseline)).toBeGreaterThan(0);
+    expect(hardToHard(aware)).toBeLessThan(hardToHard(baseline));
+    expect(aware.summary.filledSlots).toBe(baseline.summary.filledSlots);
+  });
+
+  it("marks limited availability separately instead of comparing it as a full-event schedule", () => {
+    const people = roster(8);
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }, { date: D2, shifts: [0] }]);
+    cfg.photographers.find((p) => p.tag === "AA")!.unavailable = [`${D2}|0`];
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1), day(D2)], endDate: D2 }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(assigned(result, D2, 0, 0)).not.toContain("AA");
+    const aa = result.summary.workloadIntelligence?.rows.find((row) => row.tag === "AA");
+    expect(aa?.availabilityLimited).toBe(true);
+    expect(aa?.comparable).toBe(false);
+  });
+
+  it("is deterministic for identical workload-aware inputs", () => {
+    const people = roster(16);
+    const input = benchEventAndConfig(people, "workload-aware");
+    const a = generateHyroxRotation(input.ev, input.cfg);
+    const b = generateHyroxRotation(input.ev, input.cfg);
+    expect(a.resultFingerprint).toBe(b.resultFingerprint);
+    expect(a.cells).toEqual(b.cells);
+    expect(a.summary.workloadIntelligence).toEqual(b.summary.workloadIntelligence);
+    expect(a.summary.optimization).toEqual(b.summary.optimization);
   });
 });

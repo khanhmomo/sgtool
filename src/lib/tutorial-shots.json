@@ -92,12 +92,12 @@
     "h": 720
   },
   "rotation-configure-modal": {
-    "w": 1280,
-    "h": 830
+    "w": 1440,
+    "h": 900
   },
   "rotation-review-modal": {
-    "w": 1280,
-    "h": 830
+    "w": 1440,
+    "h": 900
   },
   "sendgpx-automatic-modal": {
     "w": 420,

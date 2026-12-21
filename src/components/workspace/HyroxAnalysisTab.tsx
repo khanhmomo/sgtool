@@ -4,6 +4,8 @@ import { useMemo } from "react";
 import { AlertTriangle, BarChart3, CheckCircle2 } from "lucide-react";
 import { Badge, Card, CardHeader, Empty } from "@/components/ui";
 import { analyzeHyroxRotation, type HyroxDuplicateAlert, type HyroxDuplicateRule } from "@/lib/hyrox-analysis";
+import { calculateHyroxWorkload } from "@/lib/hyrox-workload";
+import HyroxWorkloadTable from "./HyroxWorkloadTable";
 import { cn } from "@/lib/utils";
 import type { TabProps } from "./EventWorkspace";
 
@@ -52,6 +54,7 @@ function fmtDays(a: HyroxDuplicateAlert) {
 
 export default function HyroxAnalysisTab({ event }: TabProps) {
   const analysis = useMemo(() => analyzeHyroxRotation(event), [event]);
+  const workload = useMemo(() => calculateHyroxWorkload(event), [event]);
   const groups = [
     { rule: "consecutive" as const, alerts: analysis.consecutive },
     { rule: "separate" as const, alerts: analysis.separate },
@@ -89,6 +92,24 @@ export default function HyroxAnalysisTab({ event }: TabProps) {
           );
         })}
       </div>
+
+      <Card>
+        <CardHeader
+          title="Estimated workload"
+          icon={<BarChart3 size={15} className="text-blue-600" />}
+          action={
+            <Badge className={workload.stats.incompleteCount ? "border-amber-200 bg-amber-100 text-amber-800" : "border-emerald-200 bg-emerald-100 text-emerald-700"}>
+              {workload.stats.incompleteCount ? `${workload.stats.incompleteCount} incomplete` : "Calculated"}
+            </Badge>
+          }
+        />
+        <div className="border-b border-slate-100 px-4 py-2.5 text-xs leading-snug text-slate-500">
+          Net working hours exclude configured break intervals and include explicitly scheduled cover work. Values are deterministic planning estimates, not measured attendance or validated fatigue data.
+        </div>
+        <div className="p-4">
+          <HyroxWorkloadTable analysis={workload} />
+        </div>
+      </Card>
 
       <div id="hyrox-analysis-results" className="scroll-mt-32">
       <Card>
