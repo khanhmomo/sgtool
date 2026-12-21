@@ -1323,7 +1323,7 @@ export default function HyroxTactic({ event, patch, setEvent, saving, writeClien
         onRemove={(n) => removeName(si, sti, "photographers", n)}
         onDragChip={() => { dragSrcRef.current = { si, sti, key: "photographers" }; }}
         tap={{ src: { si, sti, key: "photographers" }, picked, pick: tapPick, drop: () => cellTap(si, sti, "photographers"), selected: isTarget(si, sti, "photographers") }}
-        chipClass={() => "bg-amber-400 !text-slate-900"}
+        chipClass={() => "bg-amber-400 !text-[#0f172a]"}
       />
     ) : st.station === "Finish" ? (
       /* Split cell: photographers zone | LS zone */
@@ -1335,7 +1335,7 @@ export default function HyroxTactic({ event, patch, setEvent, saving, writeClien
             onRemove={(n) => removeName(si, sti, "photographers", n)}
             onDragChip={() => { dragSrcRef.current = { si, sti, key: "photographers" }; }}
             tap={{ src: { si, sti, key: "photographers" }, picked, pick: tapPick, drop: () => cellTap(si, sti, "photographers"), selected: isTarget(si, sti, "photographers") }}
-            chipClass={(v) => (teamTags.has(v) ? "bg-green-600" : "bg-amber-400 !text-slate-900")}
+            chipClass={(v) => (teamTags.has(v) ? "bg-green-600" : "bg-amber-400 !text-[#0f172a]")}
           />
         </div>
         <div className="pl-2">
@@ -1346,7 +1346,7 @@ export default function HyroxTactic({ event, patch, setEvent, saving, writeClien
             onRemove={(n) => removeName(si, sti, "ls", n)}
             onDragChip={() => { dragSrcRef.current = { si, sti, key: "ls" }; }}
             tap={{ src: { si, sti, key: "ls" }, picked, pick: tapPick, drop: () => cellTap(si, sti, "ls"), selected: isTarget(si, sti, "ls") }}
-            chipClass={() => "bg-amber-400 !text-slate-900"}
+            chipClass={() => "bg-amber-400 !text-[#0f172a]"}
           />
         </div>
       </div>
@@ -1358,7 +1358,7 @@ export default function HyroxTactic({ event, patch, setEvent, saving, writeClien
           onRemove={(n) => removeName(si, sti, "photographers", n)}
           onDragChip={() => { dragSrcRef.current = { si, sti, key: "photographers" }; }}
           tap={{ src: { si, sti, key: "photographers" }, picked, pick: tapPick, drop: () => cellTap(si, sti, "photographers"), selected: isTarget(si, sti, "photographers") }}
-          chipClass={(v) => (teamTags.has(v) ? "bg-green-600" : "bg-amber-400 !text-slate-900")}
+          chipClass={(v) => (teamTags.has(v) ? "bg-green-600" : "bg-amber-400 !text-[#0f172a]")}
         />
       </div>
     );
@@ -1432,7 +1432,7 @@ export default function HyroxTactic({ event, patch, setEvent, saving, writeClien
         onRemove={(n) => removeName(si, sti, "cover", n)}
         onDragChip={() => { dragSrcRef.current = { si, sti, key: "cover" }; }}
         tap={{ src: { si, sti, key: "cover" }, picked, pick: tapPick, drop: () => cellTap(si, sti, "cover"), selected: isTarget(si, sti, "cover") }}
-        chipClass={(v) => (teamTags.has(v) ? "bg-blue-600" : "bg-amber-400 !text-slate-900")}
+        chipClass={(v) => (teamTags.has(v) ? "bg-blue-600" : "bg-amber-400 !text-[#0f172a]")}
       />
     );
 

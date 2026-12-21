@@ -21,9 +21,13 @@ import {
   Menu,
   Sparkles,
   Star,
+  Moon,
+  Sun,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { oppositeTheme, type AppTheme } from "@/lib/theme";
+import { createThemePreferenceWriter } from "@/lib/theme-write";
 
 const PRIMARY_NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -42,6 +46,7 @@ export default function AppShell({
   userId,
   releaseVersion,
   releaseAcknowledged,
+  initialTheme = "light",
   mustChangePassword,
   children,
 }: {
@@ -49,6 +54,7 @@ export default function AppShell({
   userId?: string;
   releaseVersion?: string;
   releaseAcknowledged?: boolean;
+  initialTheme?: AppTheme;
   mustChangePassword?: boolean;
   children: React.ReactNode;
 }) {
@@ -58,6 +64,8 @@ export default function AppShell({
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
+  const [theme, setTheme] = useState<AppTheme>(initialTheme);
+  const [themeSaveFailed, setThemeSaveFailed] = useState(false);
   const version = releaseVersion || CURRENT_RELEASE.version;
   const ackKey = `sgtool-tour-ack-${version}-${userId || "unknown"}`;
   const sessionKey = `sgtool-tour-session-${version}`;
@@ -88,6 +96,31 @@ export default function AppShell({
     acknowledgeTour();
   }
 
+  // Theme writes are optimistic visually but serialized/debounced for
+  // persistence. A failed final write is surfaced honestly and is not retried
+  // in an unbounded loop.
+  const [themeWriter] = useState(() =>
+    createThemePreferenceWriter({
+      save: async (target) => {
+        const res = await fetch("/api/me", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ theme: target }),
+        });
+        if (!res.ok) throw new Error(`theme save failed (${res.status})`);
+      },
+      onSuccess: () => setThemeSaveFailed(false),
+      onFailure: () => setThemeSaveFailed(true),
+    }),
+  );
+
+  function toggleTheme() {
+    const next = oppositeTheme(theme);
+    setTheme(next);
+    setThemeSaveFailed(false);
+    themeWriter.request(next);
+  }
+
   // Auto-open exactly once: first authenticated dashboard visit of an account
   // that has not acknowledged this release. Never before the forced password
   // change is complete, never on public pages (AppShell does not render there
@@ -114,6 +147,23 @@ export default function AppShell({
   const navRef = useRef<HTMLElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
   const mobileSearchRef = useRef<HTMLInputElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+
+  // Publish the real header height as a CSS variable so sticky workspace
+  // navigation can dock exactly underneath it. The header height differs
+  // across breakpoints (py-2 vs md:py-3) and includes font-metric fractions,
+  // so a fixed pixel offset either overlaps the header or leaves a gap.
+  useEffect(() => {
+    const shell = shellRef.current;
+    const header = shell?.querySelector(":scope > header");
+    if (!shell || !header) return;
+    const publish = () =>
+      shell.style.setProperty("--sg-header-height", `${header.getBoundingClientRect().height}px`);
+    publish();
+    const ro = new ResizeObserver(publish);
+    ro.observe(header);
+    return () => ro.disconnect();
+  }, []);
 
   // Fixed-viewport shell for the admin command center ONLY — team leaders see
   // a normal scrolling dashboard at the same route, and no other page is affected
@@ -177,10 +227,12 @@ export default function AppShell({
 
   return (
     <div
+      ref={shellRef}
       className={cn(
-        "flex min-h-svh flex-col",
+        "sg-app flex min-h-svh flex-col",
         boundedShell && "lg:h-svh lg:overflow-hidden"
       )}
+      data-theme={theme}
     >
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="flex items-center gap-3 px-3 py-2 md:gap-6 md:px-6 md:py-3">
@@ -231,6 +283,16 @@ export default function AppShell({
             )}
           >
             {searchOpen ? <X size={18} /> : <Search size={18} />}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+            title={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-slate-600 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-600"
+          >
+            {theme === "light" ? <Moon size={18} /> : <Sun size={18} />}
           </button>
 
           {/* User menu */}
@@ -295,6 +357,15 @@ export default function AppShell({
           </div>
         </div>
       </header>
+
+      {themeSaveFailed && (
+        <div role="status" className="flex items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800 md:px-6">
+          <span>Theme changed on this device, but the account preference could not be saved. It may revert after signing out or refreshing.</span>
+          <button type="button" onClick={() => setThemeSaveFailed(false)} className="rounded px-2 py-0.5 font-semibold hover:bg-amber-100">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Mobile search row (scrolls away with the page — sits below the sticky header) */}
       {searchOpen && (
@@ -428,6 +499,9 @@ export default function AppShell({
           </button>
         </div>
       </nav>
+
+      {/* Portaled authenticated UI stays inside the scoped theme tree. */}
+      <div id="sg-app-portal-root" className="contents" />
     </div>
   );
 }

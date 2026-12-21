@@ -254,20 +254,20 @@ export default function CourseMap({
           const who = esc(l.acronym) + (l.photographerName && l.photographerName !== l.acronym ? ` · ${esc(l.photographerName)}` : "");
           const when = esc(l.sentAtEventLabel || "event-local time unknown");
           const acc = typeof l.accuracy === "number" ? `±${l.accuracy}m` : "accuracy unknown";
-          const accColor = typeof l.accuracy === "number" && l.accuracy <= 10 ? "#059669" : "#d97706";
+          const accColor = typeof l.accuracy === "number" && l.accuracy <= 10 ? "var(--sg-map-good,#059669)" : "var(--sg-map-warn,#d97706)";
           const offset = typeof l.distanceToPlannedM === "number" ? ` · offset ${Math.round(l.distanceToPlannedM)}m` : "";
-          return `<div style="padding:4px 0;border-top:1px solid #e2e8f0">
+          return `<div style="padding:4px 0;border-top:1px solid var(--sg-border,#e2e8f0)">
             <span style="font-weight:700;font-family:monospace">${rowTag}</span>
-            <span style="color:#475569"> ${who}</span><br/>
-            <span style="font-weight:800;color:${isLs ? "#b45309" : "#1d4ed8"}">${isLs ? "LS" : "hand camera"}</span>
+            <span style="color:var(--sg-text-secondary,#475569)"> ${who}</span><br/>
+            <span style="font-weight:800;color:${isLs ? "var(--sg-warning-text,#b45309)" : "var(--sg-info-text,#1d4ed8)"}">${isLs ? "LS" : "hand camera"}</span>
             <span style="color:${accColor};font-weight:600"> · ${acc}</span>
-            <span style="color:#94a3b8"> · ${when}${offset}</span>
+            <span style="color:var(--sg-map-detail,#94a3b8)"> · ${when}${offset}</span>
           </div>`;
         }).join("");
         const panel = `<div style="min-width:220px;max-width:290px;font-size:11px;line-height:1.4">
           <div style="font-weight:800;padding-bottom:2px">Latest ${isLs ? "LS" : "hand-camera"} one-shot report${clustered ? `s (${cl.logs.length})` : ""} — ${esc(cl.logs[0].spot)}</div>
           ${rows}
-          <div style="color:#64748b;border-top:1px solid #e2e8f0;padding-top:4px">One-shot reports only — not live tracking.</div>
+          <div style="color:var(--sg-text-muted,#64748b);border-top:1px solid var(--sg-border,#e2e8f0);padding-top:4px">One-shot reports only — not live tracking.</div>
         </div>`;
         const marker = leaflet
           .marker([cl.lat, cl.lng], { icon })

@@ -13,6 +13,16 @@ Inspect the live checkout and rendered UI before editing. The reference archive 
 - Avoid adding icon-only actions without accessible names; use keyboard focus, meaningful tooltips, visible labels on ambiguous controls and legends on dense visuals. Avoid flashing or unnecessary animation; respect reduced motion.
 - Use realistic data fixtures only in dev/tests/tutorial illustrations. Never seed fake production analytics. No data is different from zero; distinguish unknown, stale, failed, not applicable and not monitored.
 
+### Authenticated light/dark theming
+
+The authenticated application supports explicit Light and Dark Mode. Light remains the default and the approved light appearance is the reference; dark mode is an intentional operational palette, not an inversion or a license to redesign density, spacing, navigation or page layout. The header control is the compact icon button immediately left of the profile menu: Moon means dark is available, Sun means light is available. It needs an accessible action label, keyboard operation and equivalent mobile placement; do not add a theme tab or require a settings page.
+
+Theme preference is per authenticated account and server-authoritative. Switching must be immediate and presentational: no full reload, no event refetch/autosave, no loss of editor text, selected day/shift, tab, rotation preview, map viewport, upload or drag state. Persist through the existing user PATCH only, coalesce rapid switching, and surface failure honestly without trapping the user or retrying forever.
+
+The event workspace tab bar is the second level of a contiguous two-level header: it sits directly beneath the main header at rest and while scrolling, separated only by the existing 1px border — no empty intermediate strip. Its sticky offset comes from the measured `--sg-header-height`, never a hardcoded pixel value, because header height varies by breakpoint and font metrics. In dark mode the tab bar surface is opaque and stable regardless of what scrolls beneath it.
+
+Use the centralized `--sg-*` semantic tokens and existing primitives. Dark status colors must preserve operational meanings and remain distinguishable with text/icons rather than color alone. User-selected tactic highlight colors are data: never rewrite them, and keep highlighted rows identifiable/readable in both themes. Instructional screenshots may remain light; do not fabricate dark versions. PDF/print output and public photographer surfaces are excluded absolutely: no inherited variables, classes, controls or visual changes, including when opened from a dark authenticated workspace. Portaled authenticated dialogs/menus/popovers must remain inside the scoped themed shell.
+
 ## 2. Protected interfaces
 
 ### Photographer site

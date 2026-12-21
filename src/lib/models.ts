@@ -18,6 +18,9 @@ const UserSchema = new Schema(
     // release versions whose What's New tour this account has acknowledged —
     // keyed per version, so acknowledging one release never implies the next
     releaseAcks: { type: [String], default: [] },
+    // Authenticated application theme. Absent on legacy accounts means light;
+    // the server-side account record is authoritative across browsers/devices.
+    theme: { type: String, enum: ["light", "dark"], default: undefined },
   },
   { timestamps: true }
 );

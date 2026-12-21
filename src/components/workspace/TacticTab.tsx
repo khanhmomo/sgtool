@@ -1162,7 +1162,7 @@ export default function TacticTab({ event, patch, setEvent, saving, writeClientI
                       <tr
                         key={r.id}
                         data-tactic-row={r.id}
-                        style={r.color ? { background: r.color } : undefined}
+                        style={r.color ? { background: `linear-gradient(var(--sg-highlight-shade), var(--sg-highlight-shade)), ${r.color}` } : undefined}
                         className={`border-b border-slate-100 last:border-0 align-top ${highlightedRow === r.id ? "shadow-[inset_0_0_0_2px_#2563eb]" : ""}`}
                       >
                         <td className="px-2 py-2">

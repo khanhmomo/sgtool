@@ -1,5 +1,6 @@
 import type { EventDTO, FileDTO, TemplateDTO, UserDTO } from "@/types";
 import { hyroxDayKey, stripTacticScopeMeta, tacticDayKey, withTacticScopeMeta } from "./tactic-meta";
+import { normalizeTheme } from "./theme";
 
 function j<T>(x: T): T {
   return JSON.parse(JSON.stringify(x));
@@ -145,6 +146,7 @@ export function serializeUser(doc: any): UserDTO {
     role: u.role || "team_leader",
     mustChangePassword: !!u.mustChangePassword,
     active: u.active !== false,
+    theme: normalizeTheme(u.theme),
     createdAt: u.createdAt || "",
   };
 }

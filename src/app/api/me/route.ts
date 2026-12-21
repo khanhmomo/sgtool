@@ -25,6 +25,8 @@ const schema = z.object({
   // What's New acknowledgement for one release version — format-validated and
   // stored per version so each future release is acknowledged independently
   releaseAck: z.string().regex(/^v\d+\.\d+\.\d+$/).max(40).optional(),
+  // Authenticated application appearance; omitted means keep the current value.
+  theme: z.enum(["light", "dark"]).optional(),
 });
 
 async function PATCH_handler(req: Request) {

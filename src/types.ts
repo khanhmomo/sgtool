@@ -411,6 +411,7 @@ export interface UserDTO {
   role: string; // "admin" | "team_leader"
   mustChangePassword: boolean;
   active: boolean;
+  theme?: "light" | "dark";
   createdAt: string;
 }
 
