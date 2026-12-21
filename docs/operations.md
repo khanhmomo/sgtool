@@ -53,7 +53,17 @@ Run this only with credentials and provider quota approved for testing. Do not s
 Authorization: Bearer <CRON_SECRET>
 ```
 
-The endpoint also runs database/storage/auth health probes. It is idempotent: lifecycle transitions are conditional writes, so overlapping invocations may duplicate scan work but must not duplicate transitions. Manual admin execution is available at `/api/admin/lifecycle/run` and is intended for recovery verification, not routine operation.
+The endpoint also schedules co-hosted maintenance through durable cadence gates (`maintenancestates` collection, atomic claims — overlapping instances cannot duplicate a run, and missed ticks self-heal because a past-due gate fires immediately):
+
+| Work | Cadence | Why |
+|---|---|---|
+| Lifecycle transitions | every tick | race-day status timing is minute-sensitive |
+| Telemetry rollup reconciliation | 5 min (`TELEMETRY_RECONCILE_INTERVAL_MS`) | cursor-based exactness is frequency-independent; the interval only bounds dashboard staleness |
+| Health probes | 5 min (`HEALTH_PROBE_INTERVAL_MS`) | availability sampling cadence; monitoring freshness thresholds read the same variable |
+| Tactic-history retention scan | 6 h (`TACTIC_HISTORY_SCAN_INTERVAL_MS`) | eligibility is computed in whole event-local days |
+| Orphan-file scan | 6 h (`ORPHAN_FILE_SCAN_INTERVAL_MS`) | the deletion age floor is 24 h |
+
+It is idempotent: lifecycle transitions are conditional writes, so overlapping invocations may duplicate scan work but must not duplicate transitions. Manual admin execution is available at `/api/admin/lifecycle/run` and is intended for recovery verification, not routine operation.
 
 Each execution writes a `LifecycleRun` when it starts and completes it when finished. Health classification treats a run with no `finishedAt` older than the cadence plus grace as failed; a missing or old completed run is stale, never green.
 

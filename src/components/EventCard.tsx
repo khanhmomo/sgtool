@@ -1,4 +1,4 @@
-import Link from "next/link";
+import PrefetchLink from "./PrefetchLink";
 import { CalendarDays, MapPin, Flag, ArrowUpRight } from "lucide-react";
 import { STATUS_META } from "@/lib/design";
 import { cn } from "@/lib/utils";
@@ -42,7 +42,7 @@ export default function EventCard({
   const extra = acronyms.length - shown.length;
 
   return (
-    <Link href={`/events/${e.id}`} className="group block h-full">
+    <PrefetchLink href={`/events/${e.id}`} className="group block h-full">
       <Card
         className={cn(
           "flex h-full flex-col p-3 transition-all duration-150 group-hover:-translate-y-0.5 group-hover:border-slate-300 group-hover:shadow-lg sm:p-4",
@@ -148,6 +148,6 @@ export default function EventCard({
           </div>
         )}
       </Card>
-    </Link>
+    </PrefetchLink>
   );
 }

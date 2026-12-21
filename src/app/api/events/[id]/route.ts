@@ -35,9 +35,11 @@ function ownedEventFilter(id: string, user: { id: string; role?: string }) {
   return filter;
 }
 
-async function ownedEvent(id: string, user: { id: string; role?: string }) {
+async function ownedEvent(id: string, user: { id: string; role?: string }, projection?: string) {
   await connectDB();
-  return Event.findOne(ownedEventFilter(id, user));
+  const q = Event.findOne(ownedEventFilter(id, user));
+  if (projection) q.select(projection);
+  return q;
 }
 
 async function GET_handler(req: Request, ctx: Ctx) {
@@ -61,10 +63,16 @@ async function GET_handler(req: Request, ctx: Ctx) {
     });
   }
 
-  const event = await ownedEvent(id, user);
+  // When the client skips course geometry (?course=0 — the common workspace
+  // sync shape), exclude it in the database projection too instead of
+  // transferring hundreds of KB merely to drop them during serialization.
+  // course.updatedAt/fileName survive the exclusion, so the lazy-course
+  // synchronization contract is unchanged.
+  const includeCourse = new URL(req.url).searchParams.get("course") !== "0";
+  const event = await ownedEvent(id, user, includeCourse ? undefined : "-course.legs");
   if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
   return NextResponse.json({
-    event: serializeEvent(event, { includeCourse: new URL(req.url).searchParams.get("course") !== "0" }),
+    event: serializeEvent(event, { includeCourse }),
   });
 }
 

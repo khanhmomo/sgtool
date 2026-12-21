@@ -20,21 +20,32 @@ import {
   AlertTriangle,
   Activity,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui";
 import type { EventDTO, FileDTO } from "@/types";
 import BriefingTab from "./BriefingTab";
 import InfoTab from "./InfoTab";
 import TeamTab from "./TeamTab";
-import TacticTab from "./TacticTab";
-import OperationsTab from "./OperationsTab";
-import CourseTab from "./CourseTab";
 import FilesTab from "./FilesTab";
 import ChecklistTab from "./ChecklistTab";
-import CameraCheckTab from "./CameraCheckTab";
 import SettingsTab from "./SettingsTab";
-import HyroxAnalysisTab from "./HyroxAnalysisTab";
-import TacticHistory, { type TacticHistoryLaunch } from "./TacticHistory";
+import type { TacticHistoryLaunch } from "./TacticHistory";
+
+// Heavy tabs are code-split: they load their chunk on first use instead of
+// inflating the workspace's initial JavaScript. Only one tab ever renders at
+// a time, so nothing visual changes — the small fallback covers the one-time
+// chunk fetch. TacticTab pulls HyroxTactic and the rotation generator into
+// its own chunk group, keeping all tactic-editing code out of the initial bundle.
+function tabFallback() {
+  return <div className="animate-pulse space-y-3 py-2"><div className="h-5 w-40 rounded-md bg-slate-200" /><div className="h-32 rounded-lg border border-slate-200 bg-white" /></div>;
+}
+const TacticTab = dynamic(() => import("./TacticTab"), { loading: tabFallback });
+const OperationsTab = dynamic(() => import("./OperationsTab"), { loading: tabFallback });
+const CourseTab = dynamic(() => import("./CourseTab"), { loading: tabFallback });
+const CameraCheckTab = dynamic(() => import("./CameraCheckTab"), { loading: tabFallback });
+const HyroxAnalysisTab = dynamic(() => import("./HyroxAnalysisTab"), { loading: tabFallback });
+const TacticHistory = dynamic(() => import("./TacticHistory"), { loading: tabFallback });
 
 const TABS = [
   { id: "briefing", label: "Briefing", icon: Megaphone },

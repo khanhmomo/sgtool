@@ -452,20 +452,29 @@ async function reconcileOneMinute(
   // Legacy pre-release diagnostic sampling could make raw truth incomplete.
   // Those minutes are permanently marked measurement loss; do not replace
   // their write-time counters with a smaller sample-derived total.
-  const capped = await TelemetryMinute.exists({ env, minute: mStart, rawIncomplete: true });
+  // The three reads are independent point-in-time queries — issuing them
+  // concurrently cuts two network round trips per reconciled minute, which
+  // dominates cost at production database latency. Correctness is unchanged:
+  // the lease serializes passes, and epoch fencing converges any crash overlap
+  // regardless of read ordering.
+  const [capped, rowsRaw, existing] = await Promise.all([
+    TelemetryMinute.exists({ env, minute: mStart, rawIncomplete: true }),
+    TelemetryRequest.find({ env, ts: { $gte: mStart, $lt: mEnd } })
+      .select(minuteSelect)
+      .readConcern("majority")
+      .lean(),
+    TelemetryMinute.find({ env, minute: mStart })
+      .readConcern("majority")
+      .select({ kind: 1, key: 1, method: 1, category: 1 })
+      .lean(),
+  ]);
   if (capped) return RECONCILE_SKIPPED_INCOMPLETE;
-  const rows = (await TelemetryRequest.find({ env, ts: { $gte: mStart, $lt: mEnd } })
-    .select(minuteSelect)
-    .readConcern("majority")
-    .lean()) as unknown as RollupRowLike[];
+  const rows = rowsRaw as unknown as RollupRowLike[];
   const incs = computeMinuteIncrements(rows).filter((inc) => inc.minute.getTime() === m);
   const expected = new Map(incs.map((inc) => [rollupIdentity(inc), inc]));
-  const existing = (await TelemetryMinute.find({ env, minute: mStart })
-    .readConcern("majority")
-    .select({ kind: 1, key: 1, method: 1, category: 1 })
-    .lean()) as unknown as Pick<MinuteIncrement, "kind" | "key" | "method" | "category">[];
+  const existingKeys = existing as unknown as Pick<MinuteIncrement, "kind" | "key" | "method" | "category">[];
   const existingIds = new Set(
-    existing.map((row) => [m, row.kind, row.key, row.method || "", row.category || ""].join("|"))
+    existingKeys.map((row) => [m, row.kind, row.key, row.method || "", row.category || ""].join("|"))
   );
   const ops: ReturnType<typeof absoluteUpdate>[] = [];
   for (const inc of incs) ops.push(absoluteUpdate(inc, env, epoch, true));
@@ -474,7 +483,7 @@ async function reconcileOneMinute(
   // interval) and TTL still expires the whole minute at the retention boundary.
   for (const id of existingIds) {
     if (expected.has(id)) continue;
-    const row = existing.find((x) => [m, x.kind, x.key, x.method || "", x.category || ""].join("|"))!;
+    const row = existingKeys.find((x) => [m, x.kind, x.key, x.method || "", x.category || ""].join("|"))!;
     ops.push(absoluteUpdate(emptyInc(mStart, row.kind, row.key, row.method || "", row.category || ""), env, epoch, false));
   }
   for (let i = 0; i < ops.length; i += 500) {

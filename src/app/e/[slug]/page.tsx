@@ -34,11 +34,18 @@ export default async function PublicEventPage(props: {
 }) {
   return withPageTelemetry("/e/[slug]", async () => {
     const { slug } = await props.params;
+    // The session lookup only gates analytics exclusion below — it is fully
+    // independent of event loading, so it runs concurrently instead of adding
+    // a serial database round trip to the photographer-critical path.
+    const sessionPromise = auth();
     const event = await loadPublicEvent(slug);
     if (!event) {
       notFound();
     }
-    const files = await FileDoc.find({ eventId: event._id, hidden: { $ne: true } }).sort({ createdAt: -1 }).lean();
+    const [files, session] = await Promise.all([
+      FileDoc.find({ eventId: event._id, hidden: { $ne: true } }).sort({ createdAt: -1 }).lean(),
+      sessionPromise,
+    ]);
 
     // First-party traffic analytics — the geo headers must be read BEFORE after()
     // (request APIs are unavailable inside the callback in Server Components).
@@ -49,7 +56,6 @@ export default async function PublicEventPage(props: {
     const ua = h.get("user-agent") || "";
     const ip = (h.get("x-forwarded-for") || "").split(",")[0].trim();
     const vid = visitorHash(ip, ua);
-    const session = await auth();
     const isBot = /bot|crawl|spider|slurp|headless|lighthouse/i.test(ua);
     const eventId = event._id;
     if (!session?.user?.id && !isBot) {

@@ -168,6 +168,94 @@ export async function reconcileEventById(id: string, source = "trigger"): Promis
 }
 
 /**
+ * Restore exact timezone-resolution inputs for scan candidates whose course
+ * geometry was projected out.
+ *
+ * Lifecycle evaluation reads course in exactly two ways:
+ *   1. readiness: `!!course?.legs?.length` — already exact, because the scan's
+ *      `course.legs.name` leaf projection preserves the legs array length;
+ *   2. timezone resolution: the first point with valid lat/lng, iterating legs
+ *      in order — and ONLY when no position carries coordinates (positions are
+ *      consulted before course in the resolution chain).
+ *
+ * Candidates with a coordinate-bearing position therefore need nothing. For
+ * the rest, one batched aggregation extracts — per leg, in order — the first
+ * valid coordinate pair, injected back into the already shape-correct legs
+ * array. Both consumption sites then observe exactly the same values as they
+ * would with the full document, while the per-minute scan avoids transferring
+ * hundreds of KB of geometry per candidate.
+ */
+async function restoreLifecycleCourseCoords(candidates: unknown[]): Promise<void> {
+  type SlimEvent = {
+    _id: unknown;
+    positions?: { lat?: number | null; lng?: number | null }[];
+    course?: { legs?: { points?: { lat?: number; lng?: number }[] }[] } | null;
+  };
+  const list = candidates as SlimEvent[];
+  const needsCourse = list.filter(
+    (ev) =>
+      (ev.course?.legs?.length || 0) > 0 &&
+      !(ev.positions || []).some((p) => p.lat != null && p.lng != null)
+  );
+  if (!needsCourse.length) return;
+  const ids = needsCourse.map((ev) => ev._id);
+  const rows = await Event.aggregate<{
+    _id: unknown;
+    firstPoints: ({ lat?: number; lng?: number } | null)[];
+  }>([
+    { $match: { _id: { $in: ids } } },
+    {
+      $project: {
+        _id: 1,
+        firstPoints: {
+          $map: {
+            input: { $ifNull: ["$course.legs", []] },
+            as: "leg",
+            in: {
+              $let: {
+                // JS `leg.points || leg.coords`: an empty points array is
+                // truthy and never falls back — $ifNull replicates exactly.
+                vars: { pts: { $ifNull: ["$$leg.points", "$$leg.coords"] } },
+                in: {
+                  $arrayElemAt: [
+                    {
+                      $filter: {
+                        input: { $ifNull: ["$$pts", []] },
+                        as: "p",
+                        // `$gt` against null — never `$ne`: in aggregation
+                        // expressions a MISSING field is not equal to null,
+                        // so $ne would pass coordinate-less points. BSON type
+                        // ordering makes every real number greater than null,
+                        // while missing/null fails — exactly the JS
+                        // `p.lat != null` semantics being replicated.
+                        cond: { $and: [{ $gt: ["$$p.lat", null] }, { $gt: ["$$p.lng", null] }] },
+                      },
+                    },
+                    0,
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  ]);
+  const byId = new Map(rows.map((r) => [String(r._id), r]));
+  for (const ev of needsCourse) {
+    const row = byId.get(String(ev._id));
+    const legs = ev.course?.legs;
+    if (!row || !legs) continue;
+    // The projection already produced one legs entry per original leg (empty
+    // objects where the leaf was absent), so index alignment is exact.
+    for (let i = 0; i < legs.length; i++) {
+      const p = row.firstPoints[i];
+      legs[i].points = p && p.lat != null && p.lng != null ? [{ lat: p.lat, lng: p.lng }] : [];
+    }
+  }
+}
+
+/**
  * Scheduled reconciliation pass — the reliable fallback that catches every
  * time-based boundary even when nobody touches the system.
  *
@@ -211,8 +299,17 @@ export async function reconcileAll(opts: { source?: string; now?: Date } = {}): 
         { status: "completed", endDate: "", date: { $gte: horizon } },
       ],
     }).select(
-      "name status statusMode date endDate type ownerAcronym positions venue course photographers tacticPublished tactic tacticDays hyrox lifecycleFlag lifecycleEvaluatedAt"
+      // Course GEOMETRY is deliberately excluded: legs[].points/coords are up
+      // to 98% of large event documents, but lifecycle evaluation consumes only
+      // (a) how many legs exist — a bare leaf projection preserves the array
+      // length exactly (verified MongoDB behavior: missing subfields project
+      // as empty elements, never dropped) — and (b) the first coordinate pair,
+      // which is consulted solely when no position carries coordinates and is
+      // restored exactly for those few candidates (restoreLifecycleCourseCoords).
+      "name status statusMode date endDate type ownerAcronym positions venue photographers tacticPublished tactic tacticDays hyrox lifecycleFlag lifecycleEvaluatedAt course.fileName course.updatedAt course.legs.name"
     );
+
+    await restoreLifecycleCourseCoords(candidates);
 
     for (const event of candidates) {
       result.evaluated++;

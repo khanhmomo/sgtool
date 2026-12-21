@@ -699,6 +699,24 @@ export const TelemetryReconcileState =
 export const MonitoringCache =
   mongoose.models.MonitoringCache || mongoose.model("MonitoringCache", MonitoringCacheSchema);
 
+// ── maintenance cadence gates ──
+// The per-minute cron tick hosts maintenance work with very different genuine
+// frequency requirements (day-granularity retention vs minute-granularity
+// lifecycle). Each non-minute stage claims its run atomically here, so the
+// cadence survives missed invocations (a past-due gate fires immediately) and
+// overlapping scheduler instances cannot duplicate the work.
+const MaintenanceStateSchema = new Schema(
+  {
+    key: { type: String, required: true, unique: true },
+    nextDueAt: { type: Date, required: true },
+    lastRunAt: { type: Date, default: null },
+    lastOutcome: { type: String, default: "" },
+  },
+  { timestamps: false }
+);
+export const MaintenanceState =
+  mongoose.models.MaintenanceState || mongoose.model("MaintenanceState", MaintenanceStateSchema);
+
 // ── incident acknowledgements ──
 // Incidents are DERIVED from telemetry — they don't have their own documents.
 // Acknowledgements therefore key off the stable incident identity

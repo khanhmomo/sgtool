@@ -514,7 +514,11 @@ export async function getMonitoringData(rangeKey: string) {
   interface HealthDoc { ts: Date; service: string; ok: boolean; durMs: number; detail: string }
   const health = healthSamples as unknown as HealthDoc[];
   const services = ["database", "storage", "auth"];
-  const EXPECTED_INTERVAL_MS = 60_000; // probes run on the per-minute cron tick
+  // Probes are cadence-gated (default every 5 minutes — see the cron route).
+  // The freshness threshold must follow the actual configured cadence:
+  // tightening it would mark healthy services permanently stale, loosening it
+  // would hide a dead probe pipeline. Neither is acceptable.
+  const EXPECTED_INTERVAL_MS = Math.max(60000, Number(process.env.HEALTH_PROBE_INTERVAL_MS ?? "300000") || 300000);
   const GRACE = 3; // consecutive-missing-tick tolerance before "stale"
   const serviceMatrix = services.map((svc) => {
     const rows = health.filter((h) => h.service === svc);
