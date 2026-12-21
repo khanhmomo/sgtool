@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Copy, Loader2, MoreHorizontal, X, AlertTriangle, Info } from "lucide-react";
 import { Button, Card, Field, Input } from "@/components/ui";
 import { cn } from "@/lib/utils";
+import { appPortalTarget } from "@/lib/portal";
 
 type Sections = {
   info: boolean; briefing: boolean; roster: boolean; equipment: boolean;
@@ -94,7 +95,7 @@ export function EventCardMenu({ eventId, eventName }: { eventId: string; eventNa
       {duplicating && typeof document !== "undefined" &&
         createPortal(
           <DuplicateEventDialog eventId={eventId} onClose={() => setDuplicating(false)} />,
-          document.body
+          appPortalTarget()!
         )}
     </div>
   );
@@ -231,7 +232,7 @@ export function DuplicateEventDialog({ eventId, onClose }: { eventId: string; on
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
       role="dialog" aria-modal="true" aria-labelledby="duplicate-event-title"
       onClick={(e) => {
-        // This dialog is portalled to document.body, but React events still
+        // This dialog is portalled to appPortalTarget(), but React events still
         // propagate through the EventCardMenu ancestor. That ancestor prevents
         // card-navigation clicks by calling preventDefault(), which would also
         // cancel checkbox toggling here unless portal clicks stop first.

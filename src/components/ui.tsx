@@ -3,6 +3,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
+import { appPortalTarget } from "@/lib/portal";
 import { Loader2 } from "lucide-react";
 
 // ── Buttons ────────────────────────────────────────────────────────────────
@@ -315,6 +316,6 @@ export function AnchoredPopover({
     >
       {children}
     </div>,
-    document.body
+    appPortalTarget()!
   );
 }

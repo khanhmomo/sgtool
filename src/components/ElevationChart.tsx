@@ -99,18 +99,18 @@ export default function ElevationChart({
       >
         <svg viewBox={`0 0 ${W} ${H}`} className="block w-full">
           {/* axis labels */}
-          <text x={2} y={PAD_Y + 8} fontSize={9} fill="#94a3b8">{maxEle.toFixed(0)}m</text>
-          <text x={2} y={H - 20} fontSize={9} fill="#94a3b8">{minEle.toFixed(0)}m</text>
-          <text x={PAD_X} y={H - 4} fontSize={9} fill="#94a3b8">0 km</text>
-          <text x={W - 8} y={H - 4} fontSize={9} fill="#94a3b8" textAnchor="end">{totalKm.toFixed(1)} km</text>
-          <line x1={PAD_X} y1={H - 18} x2={W - 8} y2={H - 18} stroke="#e2e8f0" strokeWidth={1} />
+          <text x={2} y={PAD_Y + 8} fontSize={9} fill="var(--sg-chart-axis)">{maxEle.toFixed(0)}m</text>
+          <text x={2} y={H - 20} fontSize={9} fill="var(--sg-chart-axis)">{minEle.toFixed(0)}m</text>
+          <text x={PAD_X} y={H - 4} fontSize={9} fill="var(--sg-chart-axis)">0 km</text>
+          <text x={W - 8} y={H - 4} fontSize={9} fill="var(--sg-chart-axis)" textAnchor="end">{totalKm.toFixed(1)} km</text>
+          <line x1={PAD_X} y1={H - 18} x2={W - 8} y2={H - 18} stroke="var(--sg-chart-grid)" strokeWidth={1} />
           <path d={area} fill={color} fillOpacity={0.12} />
           <path d={path} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" />
           {hp && (
             <>
               <line
                 x1={x(hp.d)} y1={PAD_Y} x2={x(hp.d)} y2={H - 18}
-                stroke="#0f172a" strokeWidth={1} strokeDasharray="3 2"
+                stroke="var(--sg-text-primary)" strokeWidth={1} strokeDasharray="3 2"
               />
               <circle cx={x(hp.d)} cy={y(hp.ele!)} r={3.5} fill={color} stroke="#fff" strokeWidth={1.5} />
             </>

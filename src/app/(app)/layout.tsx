@@ -5,6 +5,7 @@ import { User } from "@/lib/models";
 import AppShell from "@/components/AppShell";
 import ForcePasswordChange from "@/components/ForcePasswordChange";
 import { CURRENT_RELEASE } from "@/lib/release";
+import { normalizeTheme } from "@/lib/theme";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   // Authoritative guard: identity comes from the JWT, but validity, role and
@@ -19,9 +20,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   // never needs a client-side preference fetch and can't flash open for a
   // Team Leader who already acknowledged this version.
   await connectDB();
-  const me = await User.findById(user.id).select("image releaseAcks").lean();
+  const me = await User.findById(user.id).select("image releaseAcks theme").lean();
   const image = (me as { image?: string } | null)?.image || "";
   const acks = (me as { releaseAcks?: string[] } | null)?.releaseAcks || [];
+  const theme = normalizeTheme((me as { theme?: string } | null)?.theme);
 
   return (
     <AppShell
@@ -29,6 +31,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       userId={String(user.id)}
       releaseVersion={CURRENT_RELEASE.version}
       releaseAcknowledged={acks.includes(CURRENT_RELEASE.version)}
+      initialTheme={theme}
       mustChangePassword={!!user.mustChangePassword}
     >
       {user.mustChangePassword ? <ForcePasswordChange /> : children}

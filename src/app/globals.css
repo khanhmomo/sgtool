@@ -21,6 +21,439 @@ body {
   font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
 }
 
+
+/* ── Authenticated application theme tokens ─────────────────────────────
+   Scoped deliberately to .sg-app: public photographer pages, authentication
+   pages, PDFs and printable output never inherit these variables or rules.
+   New components should consume these semantic tokens directly; the utility
+   compatibility mappings below adapt the approved pre-SG-18 interface. */
+.sg-app {
+  color-scheme: light;
+  --sg-app-bg: #f8fafc;
+  --sg-surface: #ffffff;
+  --sg-surface-secondary: #f8fafc;
+  --sg-surface-elevated: #ffffff;
+  --sg-surface-subtle: #f1f5f9;
+  --sg-surface-strong: #e2e8f0;
+  --sg-border: #e2e8f0;
+  --sg-border-subtle: #f1f5f9;
+  --sg-border-strong: #cbd5e1;
+  --sg-divider: #e2e8f0;
+  --sg-text-primary: #0f172a;
+  --sg-text-secondary: #475569;
+  --sg-text-muted: #64748b;
+  --sg-text-disabled: #94a3b8;
+  --sg-input-bg: #ffffff;
+  --sg-placeholder: #94a3b8;
+  --sg-hover: rgb(15 23 42 / 0.05);
+  --sg-active: rgb(37 99 235 / 0.1);
+  --sg-selected: #2563eb;
+  --sg-accent: #2563eb;
+  --sg-accent-hover: #1d4ed8;
+  --sg-secondary-action: #0f172a;
+  --sg-focus: #3b82f6;
+  --sg-overlay: rgb(2 6 23 / 0.5);
+  --sg-neutral-fill: #475569;
+  --sg-shadow-color: #0f172a;
+  --sg-highlight-shade: transparent;
+
+  --sg-success-surface: #ecfdf5;
+  --sg-success-border: #a7f3d0;
+  --sg-success-text: #047857;
+  --sg-success-strong: #10b981;
+  --sg-warning-surface: #fffbeb;
+  --sg-warning-border: #fde68a;
+  --sg-warning-text: #b45309;
+  --sg-warning-strong: #f59e0b;
+  --sg-danger-surface: #fef2f2;
+  --sg-danger-border: #fecaca;
+  --sg-danger-text: #b91c1c;
+  --sg-danger-strong: #ef4444;
+  --sg-info-surface: #eff6ff;
+  --sg-info-border: #bfdbfe;
+  --sg-info-text: #1d4ed8;
+  --sg-info-strong: #3b82f6;
+  --sg-orange-surface: #fff7ed;
+  --sg-orange-border: #fed7aa;
+  --sg-orange-text: #c2410c;
+  --sg-orange-strong: #f97316;
+  --sg-violet-surface: #f5f3ff;
+  --sg-violet-border: #ddd6fe;
+  --sg-violet-text: #6d28d9;
+  --sg-violet-strong: #8b5cf6;
+  --sg-teal-surface: #f0fdfa;
+  --sg-teal-border: #99f6e4;
+  --sg-teal-text: #0f766e;
+  --sg-teal-strong: #14b8a6;
+
+  --sg-chart-grid: #e2e8f0;
+  --sg-chart-axis: #94a3b8;
+  --sg-map-water: #ccdde4;
+  --sg-map-land: #e9ede6;
+  --sg-map-border: #ffffff;
+  --sg-map-label: #9db3b8;
+  --sg-map-good: #059669;
+  --sg-map-warn: #d97706;
+  --sg-map-detail: #94a3b8;
+  background: var(--sg-app-bg);
+  color: var(--sg-text-primary);
+}
+
+.sg-app[data-theme="dark"] {
+  color-scheme: dark;
+  --sg-app-bg: #0b1120;
+  --sg-surface: #111827;
+  --sg-surface-secondary: #0f172a;
+  --sg-surface-elevated: #1e293b;
+  --sg-surface-subtle: #162033;
+  --sg-surface-strong: #283548;
+  --sg-border: #283548;
+  --sg-border-subtle: #1e293b;
+  --sg-border-strong: #3b4c63;
+  --sg-divider: #223047;
+  --sg-text-primary: #f1f5f9;
+  --sg-text-secondary: #cbd5e1;
+  --sg-text-muted: #94a3b8;
+  --sg-text-disabled: #64748b;
+  --sg-input-bg: #0f172a;
+  --sg-placeholder: #64748b;
+  --sg-hover: rgb(148 163 184 / 0.1);
+  --sg-active: rgb(59 130 246 / 0.18);
+  --sg-selected: #3b82f6;
+  --sg-accent: #3b82f6;
+  --sg-accent-hover: #60a5fa;
+  --sg-secondary-action: #334155;
+  --sg-focus: #60a5fa;
+  --sg-overlay: rgb(2 6 23 / 0.72);
+  --sg-neutral-fill: #475569;
+  --sg-shadow-color: #020617;
+  --sg-highlight-shade: rgb(11 17 32 / 0.28);
+
+  --sg-success-surface: #062e22;
+  --sg-success-border: #047857;
+  --sg-success-text: #6ee7b7;
+  --sg-success-strong: #34d399;
+  --sg-warning-surface: #352507;
+  --sg-warning-border: #92600a;
+  --sg-warning-text: #fcd34d;
+  --sg-warning-strong: #fbbf24;
+  --sg-danger-surface: #3b181c;
+  --sg-danger-border: #96262e;
+  --sg-danger-text: #fca5a5;
+  --sg-danger-strong: #f87171;
+  --sg-info-surface: #142c52;
+  --sg-info-border: #26589f;
+  --sg-info-text: #93c5fd;
+  --sg-info-strong: #60a5fa;
+  --sg-orange-surface: #37210f;
+  --sg-orange-border: #9a4f12;
+  --sg-orange-text: #fdba74;
+  --sg-orange-strong: #fb923c;
+  --sg-violet-surface: #291f4c;
+  --sg-violet-border: #6642aa;
+  --sg-violet-text: #c4b5fd;
+  --sg-violet-strong: #a78bfa;
+  --sg-teal-surface: #0c3030;
+  --sg-teal-border: #176b66;
+  --sg-teal-text: #5eead4;
+  --sg-teal-strong: #2dd4bf;
+
+  --sg-chart-grid: #283548;
+  --sg-chart-axis: #7d8ea3;
+  --sg-map-water: #162637;
+  --sg-map-land: #263a4b;
+  --sg-map-border: #536a7d;
+  --sg-map-label: #7e96a8;
+  --sg-map-good: #34d399;
+  --sg-map-warn: #fbbf24;
+  --sg-map-detail: #7d8ea3;
+}
+
+/* Form fields retain inset/input contrast even when their card surface uses
+   the same legacy bg-white utility. Placeholder contrast stays muted. */
+.sg-app[data-theme="dark"] input.bg-white,
+.sg-app[data-theme="dark"] textarea.bg-white,
+.sg-app[data-theme="dark"] select.bg-white {
+  background-color: var(--sg-input-bg);
+  color: var(--sg-text-primary);
+}
+.sg-app[data-theme="dark"] input::placeholder,
+.sg-app[data-theme="dark"] textarea::placeholder {
+  color: var(--sg-placeholder);
+}
+
+/* Stored outdoor tactic highlight colors are operational user data and are
+   never rewritten. Because the approved palette is intentionally light, rows
+   keep light input wells and dark iconography inside the highlighted row only;
+   the surrounding editor remains fully dark. */
+.sg-app[data-theme="dark"] [data-tactic-row][style] {
+  color: #0f172a;
+}
+.sg-app[data-theme="dark"] [data-tactic-row][style] button {
+  color: #334155;
+}
+.sg-app[data-theme="dark"] [data-tactic-row][style] input,
+.sg-app[data-theme="dark"] [data-tactic-row][style] select,
+.sg-app[data-theme="dark"] [data-tactic-row][style] textarea {
+  background-color: rgb(255 255 255 / 0.78);
+  color: #0f172a;
+  color-scheme: light;
+}
+
+/* Leaflet chrome is HTML outside the component's normal card markup but still
+   inside the authenticated shell. Tiles/imagery are not inverted or recolored. */
+.sg-app[data-theme="dark"] .leaflet-container {
+  background: #17283a;
+  color: var(--sg-text-primary);
+}
+.sg-app[data-theme="dark"] .leaflet-bar a,
+.sg-app[data-theme="dark"] .leaflet-bar a:hover,
+.sg-app[data-theme="dark"] .leaflet-control-layers,
+.sg-app[data-theme="dark"] .leaflet-control-scale-line {
+  background: var(--sg-surface);
+  color: var(--sg-text-primary);
+  border-color: var(--sg-border);
+}
+.sg-app[data-theme="dark"] .leaflet-popup-content-wrapper {
+  background: var(--sg-surface);
+  color: var(--sg-text-primary);
+  border: 1px solid var(--sg-border);
+  box-shadow: 0 10px 24px rgb(0 0 0 / 0.38);
+}
+.sg-app[data-theme="dark"] .leaflet-popup-tip {
+  background: var(--sg-surface);
+  border: 1px solid var(--sg-border);
+}
+/* Legacy utility compatibility mappings. New theme-aware work should use the semantic tokens above. */
+.sg-app[data-theme="dark"] .accent-amber-600 { accent-color: var(--sg-warning-text); }
+.sg-app[data-theme="dark"] .accent-blue-600 { accent-color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .accent-green-600 { accent-color: var(--sg-success-text); }
+.sg-app[data-theme="dark"] .accent-slate-500 { accent-color: var(--sg-text-muted); }
+.sg-app[data-theme="dark"] .active\:bg-slate-50:active { background-color: var(--sg-surface-secondary); }
+.sg-app[data-theme="dark"] .active\:text-slate-800:active { color: var(--sg-text-primary); }
+.sg-app[data-theme="dark"] .bg-amber-100 { background-color: var(--sg-warning-surface); }
+.sg-app[data-theme="dark"] .bg-amber-300 { background-color: var(--sg-warning-strong); }
+.sg-app[data-theme="dark"] .bg-amber-50 { background-color: var(--sg-warning-surface); }
+.sg-app[data-theme="dark"] .bg-amber-50\/60 { background-color: color-mix(in srgb, var(--sg-warning-surface) 60%, transparent); }
+.sg-app[data-theme="dark"] .bg-blue-100 { background-color: var(--sg-info-surface); }
+.sg-app[data-theme="dark"] .bg-blue-50 { background-color: var(--sg-info-surface); }
+.sg-app[data-theme="dark"] .bg-blue-50\/40 { background-color: color-mix(in srgb, var(--sg-info-surface) 40%, transparent); }
+.sg-app[data-theme="dark"] .bg-blue-50\/50 { background-color: color-mix(in srgb, var(--sg-info-surface) 50%, transparent); }
+.sg-app[data-theme="dark"] .bg-blue-50\/60 { background-color: color-mix(in srgb, var(--sg-info-surface) 60%, transparent); }
+.sg-app[data-theme="dark"] .bg-blue-50\/70 { background-color: color-mix(in srgb, var(--sg-info-surface) 70%, transparent); }
+.sg-app[data-theme="dark"] .bg-blue-50\/80 { background-color: color-mix(in srgb, var(--sg-info-surface) 80%, transparent); }
+.sg-app[data-theme="dark"] .bg-emerald-100 { background-color: var(--sg-success-surface); }
+.sg-app[data-theme="dark"] .bg-emerald-50 { background-color: var(--sg-success-surface); }
+.sg-app[data-theme="dark"] .bg-indigo-50 { background-color: var(--sg-violet-surface); }
+.sg-app[data-theme="dark"] .bg-indigo-50\/60 { background-color: color-mix(in srgb, var(--sg-violet-surface) 60%, transparent); }
+.sg-app[data-theme="dark"] .bg-orange-100 { background-color: var(--sg-orange-surface); }
+.sg-app[data-theme="dark"] .bg-orange-50 { background-color: var(--sg-orange-surface); }
+.sg-app[data-theme="dark"] .bg-orange-50\/70 { background-color: color-mix(in srgb, var(--sg-orange-surface) 70%, transparent); }
+.sg-app[data-theme="dark"] .bg-red-100 { background-color: var(--sg-danger-surface); }
+.sg-app[data-theme="dark"] .bg-red-50 { background-color: var(--sg-danger-surface); }
+.sg-app[data-theme="dark"] .bg-red-50\/40 { background-color: color-mix(in srgb, var(--sg-danger-surface) 40%, transparent); }
+.sg-app[data-theme="dark"] .bg-red-50\/60 { background-color: color-mix(in srgb, var(--sg-danger-surface) 60%, transparent); }
+.sg-app[data-theme="dark"] .bg-red-50\/70 { background-color: color-mix(in srgb, var(--sg-danger-surface) 70%, transparent); }
+.sg-app[data-theme="dark"] .bg-red-50\/80 { background-color: color-mix(in srgb, var(--sg-danger-surface) 80%, transparent); }
+.sg-app[data-theme="dark"] .bg-sky-50 { background-color: var(--sg-info-surface); }
+.sg-app[data-theme="dark"] .bg-slate-100 { background-color: var(--sg-surface-subtle); }
+.sg-app[data-theme="dark"] .bg-slate-200 { background-color: var(--sg-surface-strong); }
+.sg-app[data-theme="dark"] .bg-slate-200\/70 { background-color: color-mix(in srgb, var(--sg-surface-strong) 70%, transparent); }
+.sg-app[data-theme="dark"] .bg-slate-300 { background-color: var(--sg-border-strong); }
+.sg-app[data-theme="dark"] .bg-slate-400 { background-color: var(--sg-border-strong); }
+.sg-app[data-theme="dark"] .bg-slate-400\/70 { background-color: color-mix(in srgb, var(--sg-border-strong) 70%, transparent); }
+.sg-app[data-theme="dark"] .bg-slate-50 { background-color: var(--sg-surface-secondary); }
+.sg-app[data-theme="dark"] .bg-slate-50\/50 { background-color: color-mix(in srgb, var(--sg-surface-secondary) 50%, transparent); }
+.sg-app[data-theme="dark"] .bg-slate-50\/60 { background-color: color-mix(in srgb, var(--sg-surface-secondary) 60%, transparent); }
+.sg-app[data-theme="dark"] .bg-slate-50\/70 { background-color: color-mix(in srgb, var(--sg-surface-secondary) 70%, transparent); }
+.sg-app[data-theme="dark"] .bg-slate-50\/95 { background-color: color-mix(in srgb, var(--sg-surface-secondary) 95%, transparent); }
+.sg-app[data-theme="dark"] .bg-slate-500 { background-color: var(--sg-neutral-fill); }
+.sg-app[data-theme="dark"] .bg-slate-600 { background-color: var(--sg-neutral-fill); }
+.sg-app[data-theme="dark"] .bg-slate-700 { background-color: var(--sg-neutral-fill); }
+.sg-app[data-theme="dark"] .bg-slate-800 { background-color: var(--sg-surface-strong); }
+.sg-app[data-theme="dark"] .bg-slate-900 { background-color: var(--sg-surface-elevated); }
+.sg-app[data-theme="dark"] .bg-slate-900\/20 { background-color: color-mix(in srgb, var(--sg-surface-elevated) 20%, transparent); }
+.sg-app[data-theme="dark"] .bg-slate-900\/25 { background-color: color-mix(in srgb, var(--sg-surface-elevated) 25%, transparent); }
+.sg-app[data-theme="dark"] .bg-slate-900\/30 { background-color: color-mix(in srgb, var(--sg-surface-elevated) 30%, transparent); }
+.sg-app[data-theme="dark"] .bg-slate-900\/60 { background-color: color-mix(in srgb, var(--sg-surface-elevated) 60%, transparent); }
+.sg-app[data-theme="dark"] .bg-slate-900\/80 { background-color: color-mix(in srgb, var(--sg-surface-elevated) 80%, transparent); }
+.sg-app[data-theme="dark"] .bg-slate-950 { background-color: var(--sg-surface-elevated); }
+.sg-app[data-theme="dark"] .bg-teal-100 { background-color: var(--sg-teal-surface); }
+.sg-app[data-theme="dark"] .bg-violet-50 { background-color: var(--sg-violet-surface); }
+.sg-app[data-theme="dark"] .bg-white { background-color: var(--sg-surface); }
+.sg-app[data-theme="dark"] .bg-white\/55 { background-color: color-mix(in srgb, var(--sg-surface) 55%, transparent); }
+.sg-app[data-theme="dark"] .bg-white\/70 { background-color: color-mix(in srgb, var(--sg-surface) 70%, transparent); }
+.sg-app[data-theme="dark"] .bg-white\/75 { background-color: color-mix(in srgb, var(--sg-surface) 75%, transparent); }
+.sg-app[data-theme="dark"] .bg-white\/80 { background-color: color-mix(in srgb, var(--sg-surface) 80%, transparent); }
+.sg-app[data-theme="dark"] .bg-white\/90 { background-color: color-mix(in srgb, var(--sg-surface) 90%, transparent); }
+.sg-app[data-theme="dark"] .bg-white\/95 { background-color: color-mix(in srgb, var(--sg-surface) 95%, transparent); }
+.sg-app[data-theme="dark"] .bg-white\/97 { background-color: color-mix(in srgb, var(--sg-surface) 97%, transparent); }
+.sg-app[data-theme="dark"] .bg-yellow-100 { background-color: var(--sg-warning-surface); }
+.sg-app[data-theme="dark"] .bg-yellow-50\/70 { background-color: color-mix(in srgb, var(--sg-warning-surface) 70%, transparent); }
+.sg-app[data-theme="dark"] .border-amber-100 { border-color: var(--sg-warning-border); }
+.sg-app[data-theme="dark"] .border-amber-200 { border-color: var(--sg-warning-border); }
+.sg-app[data-theme="dark"] .border-amber-300 { border-color: var(--sg-warning-border); }
+.sg-app[data-theme="dark"] .border-blue-100 { border-color: var(--sg-info-border); }
+.sg-app[data-theme="dark"] .border-blue-200 { border-color: var(--sg-info-border); }
+.sg-app[data-theme="dark"] .border-blue-300 { border-color: var(--sg-info-border); }
+.sg-app[data-theme="dark"] .border-emerald-200 { border-color: var(--sg-success-border); }
+.sg-app[data-theme="dark"] .border-emerald-300 { border-color: var(--sg-success-border); }
+.sg-app[data-theme="dark"] .border-indigo-200 { border-color: var(--sg-violet-border); }
+.sg-app[data-theme="dark"] .border-orange-200 { border-color: var(--sg-orange-border); }
+.sg-app[data-theme="dark"] .border-red-100 { border-color: var(--sg-danger-border); }
+.sg-app[data-theme="dark"] .border-red-200 { border-color: var(--sg-danger-border); }
+.sg-app[data-theme="dark"] .border-red-300 { border-color: var(--sg-danger-border); }
+.sg-app[data-theme="dark"] .border-sky-200 { border-color: var(--sg-info-border); }
+.sg-app[data-theme="dark"] .border-slate-100 { border-color: var(--sg-border-subtle); }
+.sg-app[data-theme="dark"] .border-slate-200 { border-color: var(--sg-border); }
+.sg-app[data-theme="dark"] .border-slate-200\/90 { border-color: color-mix(in srgb, var(--sg-border) 90%, transparent); }
+.sg-app[data-theme="dark"] .border-slate-300 { border-color: var(--sg-border); }
+.sg-app[data-theme="dark"] .border-slate-400 { border-color: var(--sg-border-strong); }
+.sg-app[data-theme="dark"] .border-slate-50 { border-color: var(--sg-border-subtle); }
+.sg-app[data-theme="dark"] .border-slate-600 { border-color: var(--sg-border-strong); }
+.sg-app[data-theme="dark"] .border-slate-700 { border-color: var(--sg-text-disabled); }
+.sg-app[data-theme="dark"] .border-slate-800 { border-color: var(--sg-text-disabled); }
+.sg-app[data-theme="dark"] .border-slate-900 { border-color: var(--sg-text-disabled); }
+.sg-app[data-theme="dark"] .border-violet-200 { border-color: var(--sg-violet-border); }
+.sg-app[data-theme="dark"] .border-violet-300 { border-color: var(--sg-violet-border); }
+.sg-app[data-theme="dark"] .border-yellow-200 { border-color: var(--sg-warning-border); }
+.sg-app[data-theme="dark"] .file\:bg-slate-900::file-selector-button { background-color: var(--sg-surface-elevated); }
+.sg-app[data-theme="dark"] .divide-slate-50 > :not(:last-child) { border-color: var(--sg-border-subtle); }
+.sg-app[data-theme="dark"] .divide-slate-100 > :not(:last-child) { border-color: var(--sg-border-subtle); }
+.sg-app[data-theme="dark"] .divide-slate-200 > :not(:last-child) { border-color: var(--sg-border); }
+.sg-app[data-theme="dark"] .fill-slate-300 { fill: var(--sg-text-muted); }
+.sg-app[data-theme="dark"] .focus-visible\:outline-blue-600:focus-visible { outline-color: var(--sg-focus); }
+.sg-app[data-theme="dark"] .focus-visible\:ring-blue-500:focus-visible { --tw-ring-color: var(--sg-focus); }
+.sg-app[data-theme="dark"] .focus\:bg-white:focus { background-color: var(--sg-surface); }
+.sg-app[data-theme="dark"] .focus\:border-indigo-300:focus { border-color: var(--sg-violet-border); }
+.sg-app[data-theme="dark"] .focus\:border-slate-400:focus { border-color: var(--sg-border-strong); }
+.sg-app[data-theme="dark"] .focus\:ring-blue-500:focus { --tw-ring-color: var(--sg-focus); }
+.sg-app[data-theme="dark"] .focus\:ring-blue-500\/20:focus { --tw-ring-color: color-mix(in srgb, var(--sg-focus) 20%, transparent); }
+.sg-app[data-theme="dark"] .from-slate-50 { --tw-gradient-from: var(--sg-surface-secondary); }
+.sg-app[data-theme="dark"] .group:hover .group-hover\:border-slate-300 { border-color: var(--sg-border); }
+.sg-app[data-theme="dark"] .group:hover .group-hover\:text-blue-600 { color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .group:hover .group-hover\:text-blue-700 { color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .group:hover .group-hover\:text-slate-500 { color: var(--sg-text-muted); }
+.sg-app[data-theme="dark"] .hover\:bg-amber-100:hover { background-color: var(--sg-warning-surface); }
+.sg-app[data-theme="dark"] .hover\:bg-amber-50:hover { background-color: var(--sg-warning-surface); }
+.sg-app[data-theme="dark"] .hover\:bg-blue-100:hover { background-color: var(--sg-info-surface); }
+.sg-app[data-theme="dark"] .hover\:bg-blue-50:hover { background-color: var(--sg-info-surface); }
+.sg-app[data-theme="dark"] .hover\:bg-blue-50\/50:hover { background-color: color-mix(in srgb, var(--sg-info-surface) 50%, transparent); }
+.sg-app[data-theme="dark"] .hover\:bg-emerald-50:hover { background-color: var(--sg-success-surface); }
+.sg-app[data-theme="dark"] .hover\:bg-indigo-100:hover { background-color: var(--sg-violet-surface); }
+.sg-app[data-theme="dark"] .hover\:bg-indigo-50\/40:hover { background-color: color-mix(in srgb, var(--sg-violet-surface) 40%, transparent); }
+.sg-app[data-theme="dark"] .hover\:bg-red-100\/60:hover { background-color: color-mix(in srgb, var(--sg-danger-surface) 60%, transparent); }
+.sg-app[data-theme="dark"] .hover\:bg-red-50:hover { background-color: var(--sg-danger-surface); }
+.sg-app[data-theme="dark"] .hover\:bg-slate-100:hover { background-color: var(--sg-surface-subtle); }
+.sg-app[data-theme="dark"] .hover\:bg-slate-200:hover { background-color: var(--sg-surface-strong); }
+.sg-app[data-theme="dark"] .hover\:bg-slate-50:hover { background-color: var(--sg-surface-secondary); }
+.sg-app[data-theme="dark"] .hover\:bg-slate-50\/60:hover { background-color: color-mix(in srgb, var(--sg-surface-secondary) 60%, transparent); }
+.sg-app[data-theme="dark"] .hover\:bg-slate-600:hover { background-color: var(--sg-neutral-fill); }
+.sg-app[data-theme="dark"] .hover\:bg-slate-700:hover { background-color: var(--sg-neutral-fill); }
+.sg-app[data-theme="dark"] .hover\:bg-slate-900\/80:hover { background-color: color-mix(in srgb, var(--sg-surface-elevated) 80%, transparent); }
+.sg-app[data-theme="dark"] .hover\:bg-violet-100:hover { background-color: var(--sg-violet-surface); }
+.sg-app[data-theme="dark"] .hover\:bg-white:hover { background-color: var(--sg-surface); }
+.sg-app[data-theme="dark"] .hover\:border-blue-300:hover { border-color: var(--sg-info-border); }
+.sg-app[data-theme="dark"] .hover\:border-emerald-200:hover { border-color: var(--sg-success-border); }
+.sg-app[data-theme="dark"] .hover\:border-indigo-200:hover { border-color: var(--sg-violet-border); }
+.sg-app[data-theme="dark"] .hover\:border-red-200:hover { border-color: var(--sg-danger-border); }
+.sg-app[data-theme="dark"] .hover\:border-slate-300:hover { border-color: var(--sg-border); }
+.sg-app[data-theme="dark"] .hover\:border-slate-600:hover { border-color: var(--sg-border-strong); }
+.sg-app[data-theme="dark"] .hover\:file\:bg-slate-700:hover::file-selector-button { background-color: var(--sg-neutral-fill); }
+.sg-app[data-theme="dark"] .hover\:ring-blue-300:hover { --tw-ring-color: var(--sg-info-border); }
+.sg-app[data-theme="dark"] .hover\:text-blue-500:hover { color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .hover\:text-blue-600:hover { color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .hover\:text-blue-700:hover { color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .hover\:text-emerald-600:hover { color: var(--sg-success-text); }
+.sg-app[data-theme="dark"] .hover\:text-red-500:hover { color: var(--sg-danger-text); }
+.sg-app[data-theme="dark"] .hover\:text-red-600:hover { color: var(--sg-danger-text); }
+.sg-app[data-theme="dark"] .hover\:text-slate-500:hover { color: var(--sg-text-muted); }
+.sg-app[data-theme="dark"] .hover\:text-slate-600:hover { color: var(--sg-text-secondary); }
+.sg-app[data-theme="dark"] .hover\:text-slate-700:hover { color: var(--sg-text-primary); }
+.sg-app[data-theme="dark"] .hover\:text-slate-800:hover { color: var(--sg-text-primary); }
+.sg-app[data-theme="dark"] .hover\:text-slate-900:hover { color: var(--sg-text-primary); }
+@media (min-width: 1024px) {
+}
+@media (min-width: 1024px) {
+  .sg-app[data-theme="dark"] .lg\:border-slate-200 { border-color: var(--sg-border); }
+}
+.sg-app[data-theme="dark"] .outline-blue-300 { outline-color: var(--sg-info-border); }
+.sg-app[data-theme="dark"] .placeholder\:text-slate-300::placeholder { color: var(--sg-text-disabled); }
+.sg-app[data-theme="dark"] .placeholder\:text-slate-400::placeholder { color: var(--sg-text-muted); }
+.sg-app[data-theme="dark"] .ring-amber-200 { --tw-ring-color: var(--sg-warning-border); }
+.sg-app[data-theme="dark"] .ring-amber-300 { --tw-ring-color: var(--sg-warning-border); }
+.sg-app[data-theme="dark"] .ring-blue-200 { --tw-ring-color: var(--sg-info-border); }
+.sg-app[data-theme="dark"] .ring-blue-300 { --tw-ring-color: var(--sg-info-border); }
+.sg-app[data-theme="dark"] .ring-blue-400 { --tw-ring-color: var(--sg-focus); }
+.sg-app[data-theme="dark"] .ring-blue-500 { --tw-ring-color: var(--sg-focus); }
+.sg-app[data-theme="dark"] .ring-blue-500\/30 { --tw-ring-color: color-mix(in srgb, var(--sg-focus) 30%, transparent); }
+.sg-app[data-theme="dark"] .ring-blue-500\/50 { --tw-ring-color: color-mix(in srgb, var(--sg-focus) 50%, transparent); }
+.sg-app[data-theme="dark"] .ring-red-200 { --tw-ring-color: var(--sg-danger-border); }
+.sg-app[data-theme="dark"] .ring-slate-200 { --tw-ring-color: var(--sg-border); }
+.sg-app[data-theme="dark"] .ring-slate-300 { --tw-ring-color: var(--sg-border); }
+.sg-app[data-theme="dark"] .ring-slate-900 { --tw-ring-color: var(--sg-text-disabled); }
+.sg-app[data-theme="dark"] .ring-slate-900\/5 { --tw-ring-color: color-mix(in srgb, var(--sg-text-disabled) 5%, transparent); }
+.sg-app[data-theme="dark"] .ring-violet-200 { --tw-ring-color: var(--sg-violet-border); }
+.sg-app[data-theme="dark"] .shadow-slate-200 { --tw-shadow-color: var(--sg-shadow-color); }
+.sg-app[data-theme="dark"] .shadow-slate-900\/10 { --tw-shadow-color: color-mix(in srgb, var(--sg-shadow-color) 10%, transparent); }
+.sg-app[data-theme="dark"] .shadow-slate-900\/25 { --tw-shadow-color: color-mix(in srgb, var(--sg-shadow-color) 25%, transparent); }
+.sg-app[data-theme="dark"] .stroke-slate-200 { stroke: var(--sg-border); }
+.sg-app[data-theme="dark"] .text-amber-500 { color: var(--sg-warning-text); }
+.sg-app[data-theme="dark"] .text-amber-600 { color: var(--sg-warning-text); }
+.sg-app[data-theme="dark"] .text-amber-700 { color: var(--sg-warning-text); }
+.sg-app[data-theme="dark"] .text-amber-800 { color: var(--sg-warning-text); }
+.sg-app[data-theme="dark"] .text-amber-900 { color: var(--sg-warning-text); }
+.sg-app[data-theme="dark"] .text-amber-950 { color: var(--sg-warning-text); }
+.sg-app[data-theme="dark"] .text-black { color: var(--sg-text-primary); }
+.sg-app[data-theme="dark"] .text-blue-500 { color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .text-blue-600 { color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .text-blue-700 { color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .text-blue-700\/75 { color: color-mix(in srgb, var(--sg-info-text) 75%, transparent); }
+.sg-app[data-theme="dark"] .text-blue-800 { color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .text-blue-900 { color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .text-emerald-500 { color: var(--sg-success-text); }
+.sg-app[data-theme="dark"] .text-emerald-600 { color: var(--sg-success-text); }
+.sg-app[data-theme="dark"] .text-emerald-700 { color: var(--sg-success-text); }
+.sg-app[data-theme="dark"] .text-emerald-800 { color: var(--sg-success-text); }
+.sg-app[data-theme="dark"] .text-emerald-900 { color: var(--sg-success-text); }
+.sg-app[data-theme="dark"] .text-indigo-600 { color: var(--sg-violet-text); }
+.sg-app[data-theme="dark"] .text-indigo-700 { color: var(--sg-violet-text); }
+.sg-app[data-theme="dark"] .text-orange-700 { color: var(--sg-orange-text); }
+.sg-app[data-theme="dark"] .text-red-500 { color: var(--sg-danger-text); }
+.sg-app[data-theme="dark"] .text-red-600 { color: var(--sg-danger-text); }
+.sg-app[data-theme="dark"] .text-red-700 { color: var(--sg-danger-text); }
+.sg-app[data-theme="dark"] .text-red-800 { color: var(--sg-danger-text); }
+.sg-app[data-theme="dark"] .text-sky-700 { color: var(--sg-info-text); }
+.sg-app[data-theme="dark"] .text-slate-100 { color: var(--sg-text-disabled); }
+.sg-app[data-theme="dark"] .text-slate-200 { color: var(--sg-text-disabled); }
+.sg-app[data-theme="dark"] .text-slate-300 { color: var(--sg-text-disabled); }
+.sg-app[data-theme="dark"] .text-slate-400 { color: var(--sg-text-muted); }
+.sg-app[data-theme="dark"] .text-slate-400\/80 { color: color-mix(in srgb, var(--sg-text-muted) 80%, transparent); }
+.sg-app[data-theme="dark"] .text-slate-500 { color: var(--sg-text-muted); }
+.sg-app[data-theme="dark"] .text-slate-600 { color: var(--sg-text-secondary); }
+.sg-app[data-theme="dark"] .text-slate-700 { color: var(--sg-text-primary); }
+.sg-app[data-theme="dark"] .text-slate-800 { color: var(--sg-text-primary); }
+.sg-app[data-theme="dark"] .text-slate-900 { color: var(--sg-text-primary); }
+.sg-app[data-theme="dark"] .text-teal-800 { color: var(--sg-teal-text); }
+.sg-app[data-theme="dark"] .text-violet-500 { color: var(--sg-violet-text); }
+.sg-app[data-theme="dark"] .text-violet-600 { color: var(--sg-violet-text); }
+.sg-app[data-theme="dark"] .text-violet-700 { color: var(--sg-violet-text); }
+.sg-app[data-theme="dark"] .text-violet-800 { color: var(--sg-violet-text); }
+.sg-app[data-theme="dark"] .text-yellow-700 { color: var(--sg-warning-text); }
+.sg-app[data-theme="dark"] .to-slate-100\/60 { --tw-gradient-to: color-mix(in srgb, var(--sg-surface-subtle) 60%, transparent); }
+
+/* Workspace tab bar (sticky second navigation level). In light mode it is
+   translucent slate-50 over white — a subtle, intentional distinction. In
+   dark mode the same translucency lets scrolling content (including light
+   tactic highlight rows) bleed through, producing an inconsistent strip
+   whose color shifts with scroll position. Pin it to an opaque intentional
+   surface instead: one step darker than the header surface, mirroring the
+   light mode white/slate-50 relationship, so both navigation levels stay
+   cohesive yet distinguishable at any scroll position. */
+.sg-app[data-theme="dark"] [data-workspace-tabbar].bg-slate-50\/95 {
+  background-color: var(--sg-surface-secondary);
+}
+
 /* Leaflet overrides to match the design system. The background is the
    SAME muted ocean tone as the basemap tiles: the world view fits all
    inhabited continents inside a wide-shallow container, so horizontal
@@ -159,5 +592,44 @@ body {
   .tour-slide-visual,
   .tour-slide-copy {
     animation: none;
+  }
+}
+
+/* Dark-theme refinements that must follow the pre-SG-18 global rules above.
+   Inverse light text inside deliberately dark diagnostic/control surfaces
+   stays light; elsewhere pale slate utilities remain the muted/disabled
+   treatment used by the compatibility layer. */
+.sg-app[data-theme="dark"] .bg-slate-900 .text-slate-100,
+.sg-app[data-theme="dark"] .bg-slate-800 .text-slate-200,
+.sg-app[data-theme="dark"] .bg-slate-700 .text-slate-200,
+.sg-app[data-theme="dark"] .bg-slate-600 .text-slate-200 {
+  color: var(--sg-text-primary);
+}
+
+/* Operational map arrows sit over both dark water and saturated course lines. */
+.sg-app[data-theme="dark"] .course-arrow {
+  color: rgb(241 245 249 / 0.68);
+}
+
+/* Select arrows and bounded-panel scrollbars use dark-appropriate neutrals. */
+.sg-app[data-theme="dark"] .ui-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 20 20' fill='none'%3E%3Cpath d='m5 7 5 5 5-5' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+@media (min-width: 1024px) {
+  .sg-app[data-theme="dark"] .overscroll-contain::-webkit-scrollbar-thumb,
+  .sg-app[data-theme="dark"] .lg\:overflow-y-auto::-webkit-scrollbar-thumb {
+    background: rgb(71 85 105 / 0.78);
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  .sg-app[data-theme="dark"] .overscroll-contain::-webkit-scrollbar-thumb:hover,
+  .sg-app[data-theme="dark"] .lg\:overflow-y-auto::-webkit-scrollbar-thumb:hover {
+    background: rgb(100 116 139 / 0.9);
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  .sg-app[data-theme="dark"] .overscroll-contain,
+  .sg-app[data-theme="dark"] .lg\:overflow-y-auto {
+    scrollbar-color: rgb(71 85 105 / 0.8) transparent;
   }
 }

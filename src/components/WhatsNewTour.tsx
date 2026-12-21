@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { X, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { appPortalTarget } from "@/lib/portal";
 import type { ReleaseConfig, ReleaseFrame } from "@/lib/release";
 
 /**
@@ -287,6 +288,6 @@ export default function WhatsNewTour({
         </div>
       </div>
     </div>,
-    document.body
+    appPortalTarget()!
   );
 }

@@ -248,14 +248,14 @@ export default function TimeSeriesChart({ buckets, series, height = 220, unit = 
               const gy = effectiveMode === "log" ? padT + innerH - t.frac * innerH : y(t.value);
               return (
                 <g key={i}>
-                  <line x1={padL} x2={W - padR} y1={gy} y2={gy} stroke="#e2e8f0" strokeWidth={i === 0 ? 1.2 : 0.6} />
-                  <text x={padL - 5} y={gy + 3} textAnchor="end" fontSize="10" fill="#94a3b8">{fmtUnit(t.value, unit)}</text>
+                  <line x1={padL} x2={W - padR} y1={gy} y2={gy} stroke="var(--sg-chart-grid)" strokeWidth={i === 0 ? 1.2 : 0.6} />
+                  <text x={padL - 5} y={gy + 3} textAnchor="end" fontSize="10" fill="var(--sg-chart-axis)">{fmtUnit(t.value, unit)}</text>
                 </g>
               );
             })}
             {/* x labels */}
             {xTicks.map((t, i) => (
-              <text key={i} x={x(t.idx)} y={H - 7} textAnchor="middle" fontSize="10" fill="#94a3b8">{fmtAxisTime(t.t, spanMs)}</text>
+              <text key={i} x={x(t.idx)} y={H - 7} textAnchor="middle" fontSize="10" fill="var(--sg-chart-axis)">{fmtAxisTime(t.t, spanMs)}</text>
             ))}
             {/* threshold */}
             {threshold && (effectiveMode !== "log" || threshold.value >= LOG_FLOOR) && y(threshold.value) > padT && (

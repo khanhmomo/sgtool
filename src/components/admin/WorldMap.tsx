@@ -197,16 +197,16 @@ export default function WorldMap({
         </span>
       </div>
 
-      <div ref={ref} className="relative h-56 overflow-hidden lg:h-auto lg:min-h-0 lg:flex-1" style={{ background: "#ccdde4" }}>
+      <div ref={ref} className="relative h-56 overflow-hidden lg:h-auto lg:min-h-0 lg:flex-1" style={{ background: "var(--sg-map-water)" }}>
         {geo && (
           <svg width={size.w} height={size.h} className="block" role="img" aria-label="World map with event locations">
             {/* ocean — the full panel IS the ocean, so no rectangular
                 boundary can ever appear between content and background */}
-            <rect width={size.w} height={size.h} fill="#ccdde4" />
+            <rect width={size.w} height={size.h} fill="var(--sg-map-water)" />
             {/* land — light neutral, receding */}
-            <path d={geo.land} fill="#e9ede6" stroke="none" />
+            <path d={geo.land} fill="var(--sg-map-land)" stroke="none" />
             {/* country boundaries — hairline, definition without noise */}
-            <path d={geo.borders} fill="none" stroke="#ffffff" strokeWidth={0.5} strokeOpacity={0.75} />
+            <path d={geo.borders} fill="none" stroke="var(--sg-map-border)" strokeWidth={0.5} strokeOpacity={0.75} />
             {/* continent labels — only when wide enough to breathe */}
             {size.w > 520 && geo.labels.map((l) => (
               <text
@@ -215,7 +215,7 @@ export default function WorldMap({
                 y={l.y}
                 textAnchor="middle"
                 className="pointer-events-none select-none"
-                style={{ fontSize: size.w > 800 ? 10 : 8, letterSpacing: "0.14em", fill: "#9db3b8", fontWeight: 700, opacity: 0.8 }}
+                style={{ fontSize: size.w > 800 ? 10 : 8, letterSpacing: "0.14em", fill: "var(--sg-map-label)", fontWeight: 700, opacity: 0.8 }}
               >
                 {l.text}
               </text>

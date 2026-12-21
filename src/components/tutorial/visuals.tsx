@@ -148,7 +148,7 @@ export function AcronymChip({ a, amber, blue }: { a: string; amber?: boolean; bl
   return (
     <span
       className={`inline-flex rounded px-1.5 py-0.5 text-[10px] font-bold ${
-        amber ? "bg-amber-400 text-slate-900" : blue ? "bg-blue-600 text-white" : "bg-slate-900 text-white"
+        amber ? "bg-amber-400 text-[#0f172a]" : blue ? "bg-blue-600 text-white" : "bg-slate-900 text-white"
       }`}
     >
       {a}
