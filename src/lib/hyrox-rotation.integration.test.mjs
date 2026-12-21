@@ -380,7 +380,7 @@ suite("SG-10 HYROX rotation preview/apply (isolated MongoDB)", () => {
   }, 30000);
 
 
-  it("rejects apply when persisted workload planning inputs change after preview and keeps them TL-private", async () => {
+  it("stales fallback previews on persisted workload drift, never explicit-input previews, and keeps workload TL-private", async () => {
     const ownerDoc = await User.create({ name: "Owner SG19", acronym: "O19", email: "o19@example.com", passwordHash: "x" });
     const owner = { id: String(ownerDoc._id), acronym: "O19", role: "team_leader" };
     const initialWorkload = { difficultyOverrides: { sledPush: 5 }, timing: { firstWaveStart: "08:00", expectedFinish: "22:00" } };
@@ -403,20 +403,54 @@ suite("SG-10 HYROX rotation preview/apply (isolated MongoDB)", () => {
     assert(preview.generation.summary.workloadIntelligence, "preview did not include shared workload analysis");
 
     await Event.findByIdAndUpdate(id, { $set: { hyroxWorkload: { ...clone(initialWorkload), difficultyOverrides: { sledPush: 4 } } } });
-    const applied = await applyHyroxRotationInDb({
+    // Explicit-input path: the client config carries the exact assumptions the
+    // solver used, so a persisted-only drift must NOT spuriously stale the
+    // preview — nothing the reviewer saw depends on the stale persisted copy.
+    const explicitApply = await applyHyroxRotationInDb({
       eventId: id,
       user: owner,
       config: cfg,
       previewKey: preview.previewKey,
       resultKey: preview.generation.resultFingerprint,
+      writeClientId: "sg19client-explicit",
+      writeMutationId: "sg19mutation-explicit01",
+    });
+    assert(explicitApply.ok, `explicit-input apply was spuriously staled: ${JSON.stringify(explicitApply)}`);
+
+    // Fallback path: when the request omits workload assumptions, the persisted
+    // event configuration IS the solver input, so changing it must stale the
+    // preview.
+    const evFallback = await Event.create({
+      ownerId: ownerDoc._id,
+      ownerAcronym: "O19",
+      name: "SG19 workload staleness fallback",
+      type: "HYROX",
+      date: D1,
+      endDate: D1,
+      photographers: clone(people),
+      hyrox: [{ date: D1, callTime: "", published: false, tactic: blankTactic(1) }],
+      hyroxWorkload: clone(initialWorkload),
+    });
+    const fallbackId = String(evFallback._id);
+    const fallbackCfg = configFor([{ date: D1, shifts: [0] }]);
+    delete fallbackCfg.workload;
+    const fallbackPreview = await previewHyroxRotationInDb(fallbackId, owner, fallbackCfg);
+    assert(fallbackPreview.ok && fallbackPreview.generation.ok, `SG19 fallback preview failed: ${JSON.stringify(fallbackPreview)}`);
+    await Event.findByIdAndUpdate(fallbackId, { $set: { hyroxWorkload: { ...clone(initialWorkload), difficultyOverrides: { sledPush: 4 } } } });
+    const applied = await applyHyroxRotationInDb({
+      eventId: fallbackId,
+      user: owner,
+      config: fallbackCfg,
+      previewKey: fallbackPreview.previewKey,
+      resultKey: fallbackPreview.generation.resultFingerprint,
       writeClientId: "sg19client-stale",
       writeMutationId: "sg19mutation-stale001",
     });
-    assert(!applied.ok && applied.status === 409 && applied.conflict, `workload input change did not stale the preview: ${JSON.stringify(applied)}`);
-    const unchanged = serializeEvent(await Event.findById(id));
+    assert(!applied.ok && applied.status === 409 && applied.conflict, `workload input change did not stale the fallback preview: ${JSON.stringify(applied)}`);
+    const unchanged = serializeEvent(await Event.findById(fallbackId));
     assert(unchanged.hyrox[0].tactic.shifts[0].every((s) => s.photographers.length === 0), "stale apply mutated primary assignments");
     assert(unchanged.hyroxWorkload?.difficultyOverrides?.sledPush === 4, "private workload configuration was not persisted/read back");
-    const publicDto = serializePublicEvent(await Event.findById(id));
+    const publicDto = serializePublicEvent(await Event.findById(fallbackId));
     assert(!Object.prototype.hasOwnProperty.call(publicDto, "hyroxWorkload"), "TL-only workload planning configuration leaked into the public DTO");
   }, 20000);
 });

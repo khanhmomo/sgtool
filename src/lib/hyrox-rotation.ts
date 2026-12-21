@@ -1810,7 +1810,13 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
 
 /** Conservative preview/apply staleness basis. Any roster or HYROX content edit
     changes it, including facts the generator does not alter; rejecting such a
-    preview is intentional because the protected writer is scope-CAS strict. */
+    preview is intentional because the protected writer is scope-CAS strict.
+    Workload assumptions enter only through the canonicalized config: when the
+    request carries them explicitly (the UI always does), the solver uses those
+    exact values, so the persisted event field is not an independent input and
+    must not invalidate the preview on its own. When the request omits them,
+    canonicalRotationConfig substitutes the persisted event configuration, so
+    the fallback path remains fully covered. */
 export function rotationBasisFingerprint(event: RotationEvent, config: RotationConfig): string {
   const basis = {
     type: event.type,
@@ -1818,7 +1824,6 @@ export function rotationBasisFingerprint(event: RotationEvent, config: RotationC
     endDate: event.endDate,
     photographers: event.photographers || [],
     hyrox: (event.hyrox || []).map((d) => stripTacticScopeMeta(d)),
-    hyroxWorkload: normalizeHyroxWorkloadConfig(event.hyroxWorkload),
     config: canonicalRotationConfig(config, event.hyroxWorkload),
   };
   return fingerprintText(canon(basis));

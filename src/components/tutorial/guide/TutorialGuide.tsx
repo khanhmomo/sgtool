@@ -533,7 +533,7 @@ export default function TutorialGuide() {
                   <li>Defaults are usable immediately. Open the advanced timing controls only when the event needs exact wave, handover, coverage or day-specific overrides.</li>
                   <li>Difficulty describes the operational burden of photographing a station, not athlete exercise difficulty. Farmers Carry and LS Arch stay outside generated primary rotation; they start unscored, and any explicit rating applies only to manual work.</li>
                   <li>Station progression ratios and missing last-wave timing are disclosed planning estimates. They are not validated HYROX athlete-timing measurements.</li>
-                  <li>Save assumptions before relying on reuse. Changing workload-relevant inputs makes an existing preview stale, so regenerate before Apply.</li>
+                  <li>Assumptions save automatically as you edit. Changing workload-relevant inputs makes an existing preview stale, so regenerate before Apply.</li>
                 </ul>
               </Sub>
             </StepGrid>

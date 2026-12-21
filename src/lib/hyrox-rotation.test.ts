@@ -524,8 +524,19 @@ describe("SG-19 workload-aware rotation optimization", () => {
     const changedTiming = structuredClone(cfg);
     changedTiming.workload = { timing: { firstWaveStart: "09:00" } };
     expect(rotationBasisFingerprint(ev, changedTiming)).not.toBe(base);
+    // Fallback path: when the request omits workload assumptions, the persisted
+    // event configuration is the effective solver input, so editing it must
+    // invalidate the preview.
     const changedEvent = { ...ev, hyroxWorkload: { difficultyOverrides: { wallBall: 5 } } };
     expect(rotationBasisFingerprint(changedEvent, cfg)).not.toBe(base);
+    // Explicit path: when the request carries the assumptions (the UI always
+    // does), they are the exact solver input — saving or editing the persisted
+    // event copy is not an independent input and must not spuriously stale the
+    // preview.
+    const explicit = structuredClone(cfg);
+    explicit.workload = { difficultyOverrides: { sledPush: 5 } };
+    const explicitBase = rotationBasisFingerprint(ev, explicit);
+    expect(rotationBasisFingerprint(changedEvent, explicit)).toBe(explicitBase);
   });
 
   it("reduces consecutive difficult-station exposure when feasible", () => {

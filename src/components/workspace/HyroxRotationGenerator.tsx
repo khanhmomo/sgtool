@@ -364,15 +364,17 @@ export default function HyroxRotationGenerator({
     () => configFromState({ scope, photos, stationDefaults, coverageOverrides, jumpers, locks, options, workload, event, days, shooting }),
     [scope, photos, stationDefaults, coverageOverrides, jumpers, locks, options, workload, event, days, shooting]
   );
-  // The server fingerprint includes both the explicit generation input and the
-  // persisted workload basis. Mirroring that dependency here invalidates the
-  // preview immediately when assumptions are saved or changed elsewhere, rather
-  // than letting Apply discover the stale basis only after a server round trip.
-  const configFingerprint = useMemo(() => canon({ config, persistedWorkload }), [config, persistedWorkload]);
+  // The server fingerprint commits to the canonicalized generation input, which
+  // already carries the explicit workload assumptions the solver uses. Mirroring
+  // it here invalidates the preview immediately when any input — including
+  // assumption edits — changes, rather than letting Apply discover the stale
+  // basis only after a server round trip. Persistence state is deliberately not
+  // part of this: saving assumptions does not alter what the solver consumed.
+  const configFingerprint = useMemo(() => canon({ config }), [config]);
   const previewCurrent = !!preview && preview.configFingerprint === configFingerprint;
 
   const workloadDirty = useMemo(() => canon(normalizeHyroxWorkloadConfig(workload)) !== canon(persistedWorkload), [workload, persistedWorkload]);
-  const canApply = !!preview?.generation.ok && previewCurrent && !workloadDirty && !applied && !saving && !busy;
+  const canApply = !!preview?.generation.ok && previewCurrent && !applied && !saving && !busy;
   const workloadTiming = workload.timing || {};
   const updateWorkloadTiming = (key: keyof HyroxWorkloadTimingConfig, value: string | number) => {
     setWorkload((cur) => ({
@@ -451,10 +453,43 @@ export default function HyroxRotationGenerator({
     // of introducing a second independent save protocol or optimistic echo.
     const seq = ++workloadSaveSeqRef.current;
     setWorkloadSaveState("queued");
-    void patchEvent({ hyroxWorkload: normalizeHyroxWorkloadConfig(workload) }).finally(() => {
+    const promise = patchEvent({ hyroxWorkload: normalizeHyroxWorkloadConfig(workload) }).finally(() => {
       if (workloadSaveSeqRef.current === seq) setWorkloadSaveState("idle");
     });
+    return promise;
   };
+  // Assumptions autosave: editing state becomes durable without a manual save
+  // step. Debounced so rapid edits coalesce inside the workspace's serialized
+  // queue; any further edit resets the timer, so the fired save always carries
+  // the latest state.
+  const saveWorkloadRef = useRef(saveWorkloadToEvent);
+  useEffect(() => {
+    saveWorkloadRef.current = saveWorkloadToEvent;
+  });
+  useEffect(() => {
+    if (!workloadDirty) return;
+    const timer = setTimeout(() => { void saveWorkloadRef.current(); }, 900);
+    return () => clearTimeout(timer);
+  }, [workload, workloadDirty]);
+  // Flush pending assumption edits when the modal closes or unmounts — the
+  // PATCH queue belongs to the workspace and survives the modal, so this
+  // fire-and-forget write still lands after the dialog is gone.
+  const workloadFlushRef = useRef({ dirty: workloadDirty, workload, patchEvent });
+  useEffect(() => {
+    workloadFlushRef.current = { dirty: workloadDirty, workload, patchEvent };
+  }, [workloadDirty, workload, patchEvent]);
+  useEffect(() => () => {
+    const cur = workloadFlushRef.current;
+    if (cur.dirty) void cur.patchEvent({ hyroxWorkload: normalizeHyroxWorkloadConfig(cur.workload) });
+  }, []);
+  const prevOpenRef = useRef(open);
+  useEffect(() => {
+    if (prevOpenRef.current && !open && workloadFlushRef.current.dirty) {
+      const cur = workloadFlushRef.current;
+      void cur.patchEvent({ hyroxWorkload: normalizeHyroxWorkloadConfig(cur.workload) });
+    }
+    prevOpenRef.current = open;
+  }, [open]);
   const breaksConfigured = useMemo(() => days.some((day) => {
     for (const shift of day.tactic?.shifts || []) {
       for (const station of shift) {
@@ -606,6 +641,10 @@ export default function HyroxRotationGenerator({
     setError("");
     setApplied(false);
     try {
+      // Flush any debounced assumption autosave first so the persisted planning
+      // configuration is current before the preview exists — the reviewer then
+      // never looks at a rotation whose inputs are not yet durable.
+      if (workloadDirty) await saveWorkloadRef.current();
       const res = await fetch(`/api/events/${event.id}/hyrox-rotation`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -872,10 +911,10 @@ export default function HyroxRotationGenerator({
                         <button
                           type="button"
                           disabled={!workloadDirty || saving}
-                          onClick={saveWorkloadToEvent}
+                          onClick={() => void saveWorkloadRef.current()}
                           className="min-h-8 rounded-md border border-blue-200 bg-blue-50 px-2 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
-                          title={workloadDirty ? "Save these private assumptions to the event" : workloadSaveState === "queued" ? "Assumptions are in the workspace save queue" : "No unsaved assumption changes"}
-                        >{workloadDirty ? "Save assumptions" : workloadSaveState === "queued" ? "Save queued" : "Saved"}</button>
+                          title={workloadDirty ? "Assumptions save automatically — click to save immediately" : workloadSaveState === "queued" ? "Assumptions are in the workspace save queue" : "All assumption changes are saved"}
+                        >{workloadDirty ? "Saving…" : workloadSaveState === "queued" ? "Saving…" : "Saved"}</button>
                       )}
                     >
                       <div className="space-y-3 px-4 py-3">
@@ -1041,7 +1080,7 @@ export default function HyroxRotationGenerator({
                             <p className="text-[11px] leading-snug text-slate-500">Blank day fields inherit the event timing above. Values are literal event-local civil times; an end before its start intentionally crosses midnight.</p>
                           </div>
                         </details>
-                        {workloadDirty && <p className="text-xs font-semibold leading-snug text-amber-700">Unsaved assumption changes affect the preview fingerprint. Save them for reuse, then regenerate before applying.</p>}
+                        {workloadDirty && <p className="text-xs font-semibold leading-snug text-amber-700">Assumption changes save automatically and change the optimizer input — regenerate the preview before applying.</p>}
                       </div>
                     </Section>
 
@@ -1379,11 +1418,6 @@ export default function HyroxRotationGenerator({
                               )}
                               <div className="grid gap-4">
                                 <div className="space-y-2 text-sm leading-relaxed text-slate-700">
-                                  {workloadDirty && (
-                                    <Notice kind="info" className="text-xs leading-snug">
-                                      Working-hours or difficulty assumptions have unsaved changes. Save them in Configure and regenerate before Apply so the applied tactic analysis uses the same inputs.
-                                    </Notice>
-                                  )}
                                   <p><b>{preview.generation.summary.filledSlots}/{preview.generation.summary.targetSlots}</b> target slots filled · <b>{preview.generation.summary.changedCells}</b> changed cells · <b>{preview.generation.summary.lockedCells}</b> locked cells preserved</p>
                                   <p>Soft repeats: same-day shift {preview.generation.summary.soft.sameDayStationRepeats} · consecutive-day {preview.generation.summary.soft.consecutiveDayStationRepeats} · separated {preview.generation.summary.soft.separateDayStationRepeats}</p>
                                   <p>Station fit of generated slots: green {preview.generation.summary.soft.equipmentGreen} · yellow {preview.generation.summary.soft.equipmentYellow} · red {preview.generation.summary.soft.equipmentRed} · unknown {preview.generation.summary.soft.equipmentUnknown}</p>
