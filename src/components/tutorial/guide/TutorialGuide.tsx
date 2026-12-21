@@ -551,7 +551,7 @@ export default function TutorialGuide() {
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(330px,0.72fr)]">
             <DocImage
               shot="rotation-review-modal"
-              caption="Review shows the deterministic generated plan, publication impact, constraints, optimization note and the net-working-hours workload table before anything is written."
+              caption="Review shows the deterministic generated plan, the current-vs-generated fairness comparison with soft-target status, publication impact, constraints, optimization note and the workload table before anything is written."
             />
             <StepGrid>
               <Steps>

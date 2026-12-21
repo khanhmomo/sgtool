@@ -501,6 +501,22 @@ describe("SG-19 workload-aware rotation optimization", () => {
     expect(recalculated).toEqual(result.summary.workloadIntelligence);
   });
 
+  it("exposes a current-vs-generated fairness comparison with disclosed soft targets", () => {
+    const people = roster(8);
+    const ev = event({ photographers: people, days: [day(D1)] });
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    const result = generateHyroxRotation(ev, cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    const fairness = result.summary.fairness;
+    expect(fairness).toBeTruthy();
+    expect(fairness!.generated.comparableCount).toBeGreaterThan(0);
+    expect(fairness!.targets.map((target) => target.key)).toEqual(["net-spread", "workload-range", "consecutive-repeats"]);
+    // The pre-existing tactic here is empty, so it must not be presented as a
+    // meaningful low-workload baseline.
+    expect(fairness!.currentReliable).toBe(false);
+    expect(fairness!.generated.consecutiveDayRepeats).toBeGreaterThanOrEqual(0);
+  });
+
   it("uses persisted event workload configuration when the generation request omits it", () => {
     const people = roster(8);
     const baseEvent = event({ photographers: people, days: [day(D1)] });

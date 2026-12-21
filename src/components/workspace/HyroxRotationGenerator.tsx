@@ -19,6 +19,7 @@ import {
 import { canon } from "@/lib/tactic-meta";
 import {
   createHyroxWorkloadResolver,
+  formatWorkloadMinutes,
   normalizeHyroxWorkloadConfig,
   stationKeyForIndex,
   HYROX_STATION_LABELS,
@@ -246,6 +247,72 @@ function Section({ title, hint, action, children, className, sectionRef }: {
         {action}
       </div>
       {children}
+    </section>
+  );
+}
+
+function FairnessComparison({ summary }: { summary: RotationSummary }) {
+  const fairness = summary.fairness;
+  if (!fairness) return null;
+  const metric = (label: string, current: string, generated: string, better: boolean | null) => (
+    <tr key={label} className="border-t border-slate-100">
+      <td className="px-3 py-2 text-slate-600">{label}</td>
+      <td className="px-3 py-2 text-right text-slate-600">{current}</td>
+      <td className={cn("px-3 py-2 text-right font-bold", better === true ? "text-emerald-700" : better === false ? "text-amber-700" : "text-slate-900")}>{generated}</td>
+    </tr>
+  );
+  const minmax = (min: number | null, max: number | null) => min === null || max === null ? "—" : `${formatWorkloadMinutes(min)} – ${formatWorkloadMinutes(max)}`;
+  const rel = (min: number | null, max: number | null) => min === null || max === null ? "—" : `${min}–${max}%`;
+  const cmp = (cur: number | null, gen: number | null, lowerBetter = true): boolean | null => {
+    if (cur === null || gen === null || !fairness.currentReliable) return null;
+    if (cur === gen) return null;
+    return lowerBetter ? gen < cur : gen > cur;
+  };
+  const spreadBetter = cmp(fairness.current.netSpreadMinutes, fairness.generated.netSpreadMinutes);
+  const consecBetter = cmp(fairness.current.consecutiveDayRepeats, fairness.generated.consecutiveDayRepeats);
+  const sameBetter = cmp(fairness.current.sameDayRepeats, fairness.generated.sameDayRepeats);
+  const relWidth = (m: typeof fairness.current) => m.minRelativeWorkloadPercent === null || m.maxRelativeWorkloadPercent === null ? null : m.maxRelativeWorkloadPercent - m.minRelativeWorkloadPercent;
+  const relBetter = cmp(relWidth(fairness.current), relWidth(fairness.generated));
+  return (
+    <section className="rounded-lg border border-slate-200 bg-white">
+      <div className="border-b border-slate-100 px-4 py-3">
+        <h3 className="text-sm font-bold text-slate-800">Event fairness — current tactic vs generated proposal</h3>
+        <p className="mt-0.5 text-xs leading-snug text-slate-500">{fairness.note}</p>
+      </div>
+      <div className="grid gap-4 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="overflow-x-auto rounded-md border border-slate-200">
+          <table className="w-full min-w-[380px] text-left text-xs">
+            <thead className="bg-slate-50 uppercase tracking-wide text-slate-500">
+              <tr><th className="px-3 py-2">Metric</th><th className="px-3 py-2 text-right">Current</th><th className="px-3 py-2 text-right">Generated</th></tr>
+            </thead>
+            <tbody>
+              {metric("Average net working hours", fairness.current.averageNetMinutes === null ? "—" : formatWorkloadMinutes(fairness.current.averageNetMinutes), fairness.generated.averageNetMinutes === null ? "—" : formatWorkloadMinutes(fairness.generated.averageNetMinutes), null)}
+              {metric("Working-hour range (min–max)", minmax(fairness.current.minimumNetMinutes, fairness.current.maximumNetMinutes), minmax(fairness.generated.minimumNetMinutes, fairness.generated.maximumNetMinutes), null)}
+              {metric("Working-hour spread", fairness.current.netSpreadMinutes === null ? "—" : formatWorkloadMinutes(fairness.current.netSpreadMinutes), fairness.generated.netSpreadMinutes === null ? "—" : formatWorkloadMinutes(fairness.generated.netSpreadMinutes), spreadBetter)}
+              {metric("Relative workload range", rel(fairness.current.minRelativeWorkloadPercent, fairness.current.maxRelativeWorkloadPercent), rel(fairness.generated.minRelativeWorkloadPercent, fairness.generated.maxRelativeWorkloadPercent), relBetter)}
+              {metric("Consecutive-day repetitions", String(fairness.current.consecutiveDayRepeats), String(fairness.generated.consecutiveDayRepeats), consecBetter)}
+              {metric("Same-day repetitions", String(fairness.current.sameDayRepeats), String(fairness.generated.sameDayRepeats), sameBetter)}
+            </tbody>
+          </table>
+          {!fairness.currentReliable && (
+            <p className="border-t border-slate-100 px-3 py-2 text-[11px] leading-snug text-amber-800">The current column is incomplete because the existing tactic has unfilled assignments — missing work is not low workload.</p>
+          )}
+        </div>
+        <div className="space-y-2">
+          <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Soft fairness targets (generated proposal)</p>
+          <ul className="space-y-1.5">
+            {fairness.targets.map((target) => (
+              <li key={target.key} className="flex items-start gap-2 rounded-md bg-slate-50 px-2.5 py-1.5 text-xs ring-1 ring-slate-200">
+                {target.achieved === true ? <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-600" /> : target.achieved === false ? <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-600" /> : <AlertTriangle size={14} className="mt-0.5 shrink-0 text-slate-400" />}
+                <span className="min-w-0"><b className="text-slate-800">{target.label}</b><span className="ml-1.5 text-slate-500">{target.detail}</span>
+                  {target.achieved === false && <span className="block text-[11px] leading-snug text-slate-500">Not achieved under the current constraints — this is a disclosed soft target, not a failure or guarantee.</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-[11px] leading-snug text-slate-500">Comparable photographers: {fairness.generated.comparableCount}. Estimates are planning values, never measured attendance or photographer ability.</p>
+        </div>
+      </div>
     </section>
   );
 }
@@ -1405,6 +1472,8 @@ export default function HyroxRotationGenerator({
                               })}
                             </div>
                           </section>
+
+                          <FairnessComparison summary={preview.generation.summary} />
 
                           <section className="rounded-lg border border-slate-200 bg-white">
                             <div className="border-b border-slate-100 px-4 py-3">

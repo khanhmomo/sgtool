@@ -326,3 +326,59 @@ describe("HYROX workload calculation", () => {
     expect(aa.days[0].assignments[0].difficulty).toBeNull();
   });
 });
+
+describe("HYROX repetition detection", () => {
+  const D2 = "2026-06-21";
+  const D4 = "2026-06-23";
+
+  it("detects consecutive-day repetition across different shift indices", () => {
+    const d1 = day(D1, 2);
+    const d2 = day(D2, 2);
+    assign(d1, 1, 7, ["AA"]); // Wall Ball, day 1, shift 2
+    assign(d2, 0, 7, ["AA"]); // Wall Ball, day 2, shift 1
+    const result = calculateHyroxWorkload(event([d1, d2]), { config: config() });
+    const aa = result.rows.find((r) => r.tag === "AA")!;
+    expect(aa.consecutiveDayRepeats).toBe(1);
+    expect(aa.sameDayRepeats).toBe(0);
+    expect(aa.separateDayRepeats).toBe(0);
+  });
+
+  it("does not treat non-consecutive calendar days as consecutive repetitions", () => {
+    const d1 = day(D1, 1);
+    const d4 = day(D4, 1);
+    assign(d1, 0, 7, ["AA"]);
+    assign(d4, 0, 7, ["AA"]);
+    const result = calculateHyroxWorkload(event([d1, d4]), { config: config() });
+    const aa = result.rows.find((r) => r.tag === "AA")!;
+    expect(aa.consecutiveDayRepeats).toBe(0);
+    expect(aa.separateDayRepeats).toBe(1);
+  });
+
+  it("detects same-day cross-shift repetition as a distinct category", () => {
+    const d1 = day(D1, 2);
+    assign(d1, 0, 7, ["AA"]);
+    assign(d1, 1, 7, ["AA"]);
+    const result = calculateHyroxWorkload(event([d1]), { config: config() });
+    const aa = result.rows.find((r) => r.tag === "AA")!;
+    expect(aa.sameDayRepeats).toBe(1);
+    expect(aa.consecutiveDayRepeats).toBe(0);
+    expect(aa.separateDayRepeats).toBe(0);
+  });
+
+  it("explains each repetition with station, kind and exact occurrences", () => {
+    const d1 = day(D1, 2);
+    const d2 = day(D2, 2);
+    assign(d1, 1, 7, ["AA"]); // Wall Ball day 1 shift 2
+    assign(d2, 0, 7, ["AA"]); // Wall Ball day 2 shift 1
+    const result = calculateHyroxWorkload(event([d1, d2]), { config: config() });
+    const aa = result.rows.find((r) => r.tag === "AA")!;
+    expect(aa.repeatDetails).toHaveLength(1);
+    const detail = aa.repeatDetails[0];
+    expect(detail.kind).toBe("consecutive-day");
+    expect(detail.stationIndex).toBe(7);
+    expect(detail.occurrences).toEqual([
+      { date: D1, shift: 1 },
+      { date: D2, shift: 0 },
+    ]);
+  });
+});

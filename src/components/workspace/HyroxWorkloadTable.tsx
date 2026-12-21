@@ -10,13 +10,14 @@ import {
   type HyroxWorkloadPersonSummary,
 } from "@/lib/hyrox-workload";
 
-type SortKey = "hours" | "score" | "hard" | "repeats" | "name";
+type SortKey = "hours" | "score" | "hard" | "consecutive" | "repeats" | "name";
 
 const SORTS: { key: SortKey; label: string }[] = [
   { key: "hours", label: "Working hours" },
-  { key: "score", label: "Score" },
+  { key: "score", label: "Relative workload" },
   { key: "hard", label: "Hard stations" },
-  { key: "repeats", label: "Repeats" },
+  { key: "consecutive", label: "Consecutive repeats" },
+  { key: "repeats", label: "Other repetitions" },
   { key: "name", label: "Name" },
 ];
 
@@ -49,6 +50,19 @@ function Breakdown({ row }: { row: HyroxWorkloadPersonSummary }) {
         {row.weightedCentiminutesPerActiveDay !== null ? ` · ${formatWorkloadScore(row.weightedCentiminutesPerActiveDay)} score per active day` : ""}
       </p>
       {row.days.length === 0 && <p className="text-slate-500">No assigned working intervals are currently scheduled.</p>}
+      {row.repeatDetails.length > 0 && (
+        <div className="rounded-md bg-amber-50/60 px-2 py-1.5 ring-1 ring-amber-200">
+          <p className="font-bold text-slate-800">Station repetitions</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-700">
+            {row.repeatDetails.map((detail, index) => (
+              <li key={`${detail.stationIndex}-${detail.kind}-${index}`}>
+                <b>{detail.station}</b> {detail.kind === "consecutive-day" ? "repeated on consecutive calendar days" : detail.kind === "same-day" ? "repeated within the same day" : "repeated on non-consecutive days"}:{" "}
+                {detail.occurrences.map((occ) => `${occ.date} — Shift ${occ.shift + 1}`).join(" · ")}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {row.days.map((day) => (
         <section key={day.date} className="rounded-md bg-white p-2.5 ring-1 ring-slate-200">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -68,7 +82,7 @@ function Breakdown({ row }: { row: HyroxWorkloadPersonSummary }) {
                     {item.difficulty === null && <span className="ml-1 rounded bg-amber-50 px-1 py-0.5 font-bold text-amber-700">unscored</span>}
                   </span>
                   <span className="whitespace-nowrap text-slate-600">
-                    net {formatWorkloadMinutes(item.netMinutes)}
+                    {fmtMinuteOfDay(item.startMinute)}–{fmtMinuteOfDay(item.endMinute)}{item.estimatedTiming ? " est." : ""} · net {formatWorkloadMinutes(item.netMinutes)}
                     {item.breakMinutes ? ` · break ${formatWorkloadMinutes(item.breakMinutes)}` : ""}
                     {item.estimatedBreakMinutes ? ` (incl. ${formatWorkloadMinutes(item.estimatedBreakMinutes)} est.)` : ""}
                     {item.difficulty !== null ? ` · D${item.difficulty} · ${formatWorkloadScore(item.weightedCentiminutes)}` : ""}
@@ -88,6 +102,43 @@ function Breakdown({ row }: { row: HyroxWorkloadPersonSummary }) {
   );
 }
 
+function fmtMinuteOfDay(minute: number): string {
+  const h = Math.floor(minute / 60);
+  const m = minute % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+/** Deviation from the comparable-team average, shown only for comparable
+    photographers; part-event or incomplete rows are never dressed up as
+    under/over-performers. */
+function deviationLabel(row: HyroxWorkloadPersonSummary, averageNetMinutes: number | null): string {
+  if (!row.comparable || averageNetMinutes === null) return "—";
+  const diff = row.netMinutes - averageNetMinutes;
+  if (Math.abs(diff) < 1) return "±0m";
+  return `${diff > 0 ? "+" : "−"}${formatWorkloadMinutes(Math.abs(diff))}`;
+}
+
+function relativePercent(row: HyroxWorkloadPersonSummary, averageWeightedCentiminutes: number | null): number | null {
+  if (!row.comparable || averageWeightedCentiminutes === null || averageWeightedCentiminutes <= 0) return null;
+  return Math.round((row.weightedCentiminutes / averageWeightedCentiminutes) * 100);
+}
+
+function relativeLabel(row: HyroxWorkloadPersonSummary, averageWeightedCentiminutes: number | null): string {
+  const pct = relativePercent(row, averageWeightedCentiminutes);
+  return pct === null ? "" : `${pct}% of avg`;
+}
+
+/** Restrained indicator: only meaningfully high/low relative workload is
+    tinted. This reflects the heaviness of the assigned tactic, never the
+    photographer's quality or effort. */
+function relativeTone(row: HyroxWorkloadPersonSummary, averageWeightedCentiminutes: number | null): string {
+  const pct = relativePercent(row, averageWeightedCentiminutes);
+  if (pct === null) return "text-slate-400";
+  if (pct > 105) return "text-amber-700";
+  if (pct < 95) return "text-blue-700";
+  return "text-slate-500";
+}
+
 /** Shared read-only workload presentation. Generator Review and HYROX Analysis
     both receive the same calculation object, preventing divergent displays. */
 export default function HyroxWorkloadTable({ analysis, compact = false }: {
@@ -101,7 +152,8 @@ export default function HyroxWorkloadTable({ analysis, compact = false }: {
       if (sort === "hours") return row.netMinutes;
       if (sort === "score") return row.weightedCentiminutes;
       if (sort === "hard") return row.hardAssignments;
-      if (sort === "repeats") return row.repeatCount;
+      if (sort === "consecutive") return row.consecutiveDayRepeats;
+      if (sort === "repeats") return row.sameDayRepeats + row.separateDayRepeats;
       return 0;
     };
     return [...analysis.rows].sort((a, b) => {
@@ -162,11 +214,12 @@ export default function HyroxWorkloadTable({ analysis, compact = false }: {
             <tr>
               <th className="w-10 px-2 py-2" aria-label="expand" />
               <th className="px-3 py-2">Photographer</th>
-              <th className="px-3 py-2 text-right">Working hours</th>
-              <th className="px-3 py-2 text-right">Breaks</th>
-              <th className="px-3 py-2 text-right">Score</th>
-              <th className="px-3 py-2 text-right">Hard stations</th>
-              <th className="px-3 py-2 text-right">Repeats</th>
+              <th className="px-3 py-2 text-right">Est. hours</th>
+              <th className="px-3 py-2 text-right">vs avg</th>
+              <th className="px-3 py-2 text-right">Load</th>
+              <th className="px-3 py-2 text-right">Hard</th>
+              <th className="px-3 py-2 text-right">Consecutive</th>
+              <th className="px-3 py-2 text-right">Other repeats</th>
               <th className="px-3 py-2">Status</th>
             </tr>
           </thead>
@@ -186,10 +239,11 @@ export default function HyroxWorkloadTable({ analysis, compact = false }: {
                     <p className="max-w-52 truncate text-xs text-slate-500">{row.name}</p>
                   </td>
                   <td className="px-3 py-2 text-right font-bold text-slate-900">{formatWorkloadMinutes(row.netMinutes)}</td>
-                  <td className="px-3 py-2 text-right">{formatWorkloadMinutes(row.breakMinutes)}{row.estimatedBreakMinutes ? <span className="block text-[10px] font-semibold text-blue-700">incl. {formatWorkloadMinutes(row.estimatedBreakMinutes)} est.</span> : null}</td>
-                  <td className="px-3 py-2 text-right font-bold text-slate-900">{formatWorkloadScore(row.weightedCentiminutes)}</td>
+                  <td className="px-3 py-2 text-right">{deviationLabel(row, stats.averageNetMinutes)}</td>
+                  <td className="px-3 py-2 text-right font-bold text-slate-900">{formatWorkloadScore(row.weightedCentiminutes)}{relativeLabel(row, stats.averageWeightedCentiminutes) ? <span className={cn("block text-[10px] font-semibold", relativeTone(row, stats.averageWeightedCentiminutes))}>{relativeLabel(row, stats.averageWeightedCentiminutes)}</span> : null}</td>
                   <td className="px-3 py-2 text-right">{row.hardAssignments}</td>
-                  <td className="px-3 py-2 text-right">{row.repeatCount}</td>
+                  <td className={cn("px-3 py-2 text-right", row.consecutiveDayRepeats > 0 && "font-bold text-amber-700")}>{row.consecutiveDayRepeats}</td>
+                  <td className="px-3 py-2 text-right">{row.sameDayRepeats + row.separateDayRepeats}<span className="block text-[10px] font-semibold text-slate-400">{row.sameDayRepeats} same-day · {row.separateDayRepeats} separated</span></td>
                   <td className="px-3 py-2" title={reasonTitle(row)}>{statusBadge(row)}</td>
                 </tr>
                 {open ? <tr className="border-t border-slate-100"><td colSpan={8} className="px-3 py-3"><Breakdown row={row} /></td></tr> : null}
@@ -215,7 +269,7 @@ export default function HyroxWorkloadTable({ analysis, compact = false }: {
                 <div><dt className="font-bold uppercase text-slate-500">Hard</dt><dd className="font-bold text-slate-900">{row.hardAssignments}</dd></div>
               </dl>
               <div className="flex items-center justify-between border-t border-slate-100 px-3 py-1.5 text-xs text-slate-600">
-                <span>breaks {formatWorkloadMinutes(row.breakMinutes)} · repeats {row.repeatCount}</span>
+                <span>breaks {formatWorkloadMinutes(row.breakMinutes)} · consecutive {row.consecutiveDayRepeats} · other {row.sameDayRepeats + row.separateDayRepeats}</span>
                 <span title={reasonTitle(row)}>{statusBadge(row)}</span>
               </div>
               {open && <div className="border-t border-slate-100 px-2 py-2"><Breakdown row={row} /></div>}

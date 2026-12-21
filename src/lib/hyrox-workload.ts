@@ -567,7 +567,23 @@ export interface HyroxWorkloadPersonSummary {
   consecutiveDayRepeats: number;
   separateDayRepeats: number;
   repeatCount: number;
+  repeatDetails: HyroxWorkloadRepeatDetail[];
   days: HyroxWorkloadDaySummary[];
+}
+
+export interface HyroxWorkloadRepeatOccurrence {
+  date: string;
+  shift: number;
+}
+
+/** One explained repetition instance: which station repeated, what kind of
+    repetition it is, and the exact day/shift occurrences a TL can inspect.
+    consecutive-day is calendar-adjacent regardless of shift indices. */
+export interface HyroxWorkloadRepeatDetail {
+  stationIndex: number;
+  station: string;
+  kind: "same-day" | "consecutive-day" | "separated";
+  occurrences: HyroxWorkloadRepeatOccurrence[];
 }
 
 export interface HyroxWorkloadSummaryStats {
@@ -753,42 +769,152 @@ function addDayReason(day: HyroxWorkloadDaySummary, list: "incompleteReasons" | 
   if (!day[list].includes(reason)) day[list].push(reason);
 }
 
-function summarizeRepeats(facts: { date: string; shift: number; stationIndex: number }[]): Pick<HyroxWorkloadPersonSummary, "sameDayRepeats" | "consecutiveDayRepeats" | "separateDayRepeats" | "repeatCount"> {
-  const byDay = new Map<string, Set<number>>();
-  const datesByStation = new Map<number, Set<string>>();
+function ymdSerial(ymd: string): number {
+  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return 0;
+  const y0 = +m[1], mo = +m[2], d = +m[3];
+  const y = mo <= 2 ? y0 - 1 : y0;
+  const era = Math.floor((y >= 0 ? y : y - 399) / 400);
+  const yoe = y - era * 400;
+  const mp = (mo + 9) % 12;
+  const doy = Math.floor((153 * mp + 2) / 5) + d - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+
+function summarizeRepeats(facts: { date: string; shift: number; stationIndex: number; station: string }[]): Pick<HyroxWorkloadPersonSummary, "sameDayRepeats" | "consecutiveDayRepeats" | "separateDayRepeats" | "repeatCount" | "repeatDetails"> {
+  const byDay = new Map<string, { shifts: Set<number>; stationIndex: number; station: string; date: string }>();
+  const datesByStation = new Map<number, { station: string; byDate: Map<string, Set<number>> }>();
   for (const fact of facts) {
     const dayKey = `${fact.date}|${fact.stationIndex}`;
-    const shifts = byDay.get(dayKey) || new Set<number>();
+    const dayEntry = byDay.get(dayKey) || { shifts: new Set<number>(), stationIndex: fact.stationIndex, station: fact.station, date: fact.date };
+    dayEntry.shifts.add(fact.shift);
+    byDay.set(dayKey, dayEntry);
+    const stationEntry = datesByStation.get(fact.stationIndex) || { station: fact.station, byDate: new Map<string, Set<number>>() };
+    const shifts = stationEntry.byDate.get(fact.date) || new Set<number>();
     shifts.add(fact.shift);
-    byDay.set(dayKey, shifts);
-    const dates = datesByStation.get(fact.stationIndex) || new Set<string>();
-    dates.add(fact.date);
-    datesByStation.set(fact.stationIndex, dates);
+    stationEntry.byDate.set(fact.date, shifts);
+    datesByStation.set(fact.stationIndex, stationEntry);
   }
   let sameDayRepeats = 0;
-  for (const shifts of byDay.values()) if (shifts.size > 1) sameDayRepeats += shifts.size - 1;
+  const repeatDetails: HyroxWorkloadRepeatDetail[] = [];
+  for (const entry of byDay.values()) {
+    if (entry.shifts.size <= 1) continue;
+    sameDayRepeats += entry.shifts.size - 1;
+    repeatDetails.push({
+      stationIndex: entry.stationIndex,
+      station: entry.station,
+      kind: "same-day",
+      occurrences: [...entry.shifts].sort((a, b) => a - b).map((shift) => ({ date: entry.date, shift })),
+    });
+  }
   let consecutiveDayRepeats = 0;
   let separateDayRepeats = 0;
-  const serial = (ymd: string) => {
-    const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (!m) return 0;
-    const y0 = +m[1], mo = +m[2], d = +m[3];
-    const y = mo <= 2 ? y0 - 1 : y0;
-    const era = Math.floor((y >= 0 ? y : y - 399) / 400);
-    const yoe = y - era * 400;
-    const mp = (mo + 9) % 12;
-    const doy = Math.floor((153 * mp + 2) / 5) + d - 1;
-    const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
-    return era * 146097 + doe - 719468;
-  };
-  for (const dates of datesByStation.values()) {
-    const sorted = [...dates].sort();
+  for (const [stationIndex, entry] of datesByStation) {
+    const sorted = [...entry.byDate.keys()].sort();
     for (let i = 1; i < sorted.length; i++) {
-      if (serial(sorted[i]) - serial(sorted[i - 1]) === 1) consecutiveDayRepeats++;
+      const consecutive = ymdSerial(sorted[i]) - ymdSerial(sorted[i - 1]) === 1;
+      if (consecutive) consecutiveDayRepeats++;
       else separateDayRepeats++;
+      const firstShift = Math.min(...(entry.byDate.get(sorted[i - 1]) || new Set([0])));
+      const secondShift = Math.min(...(entry.byDate.get(sorted[i]) || new Set([0])));
+      repeatDetails.push({
+        stationIndex,
+        station: entry.station,
+        kind: consecutive ? "consecutive-day" : "separated",
+        occurrences: [
+          { date: sorted[i - 1], shift: firstShift },
+          { date: sorted[i], shift: secondShift },
+        ],
+      });
     }
   }
-  return { sameDayRepeats, consecutiveDayRepeats, separateDayRepeats, repeatCount: sameDayRepeats + consecutiveDayRepeats + separateDayRepeats };
+  repeatDetails.sort((a, b) => {
+    const rank = (kind: HyroxWorkloadRepeatDetail["kind"]) => kind === "consecutive-day" ? 0 : kind === "same-day" ? 1 : 2;
+    return rank(a.kind) - rank(b.kind) || a.occurrences[0].date.localeCompare(b.occurrences[0].date) || a.stationIndex - b.stationIndex;
+  });
+  return { sameDayRepeats, consecutiveDayRepeats, separateDayRepeats, repeatCount: sameDayRepeats + consecutiveDayRepeats + separateDayRepeats, repeatDetails };
+}
+
+/** Event-level fairness metrics derived from one workload analysis. This is
+    the single shared derivation used for the generator's current-vs-generated
+    comparison and the review target display, so both always agree. */
+export interface HyroxFairnessMetrics {
+  comparableCount: number;
+  incompleteCount: number;
+  provisionalCount: number;
+  averageNetMinutes: number | null;
+  minimumNetMinutes: number | null;
+  maximumNetMinutes: number | null;
+  netSpreadMinutes: number | null;
+  averageWeightedCentiminutes: number | null;
+  minRelativeWorkloadPercent: number | null;
+  maxRelativeWorkloadPercent: number | null;
+  consecutiveDayRepeats: number;
+  sameDayRepeats: number;
+  separatedRepeats: number;
+}
+
+export function summarizeFairnessMetrics(analysis: HyroxWorkloadAnalysisResult): HyroxFairnessMetrics {
+  const comparable = analysis.rows.filter((row) => row.comparable);
+  const averageWeighted = analysis.stats.averageWeightedCentiminutes;
+  let minRelative: number | null = null;
+  let maxRelative: number | null = null;
+  if (averageWeighted !== null && averageWeighted > 0) {
+    const percents = comparable.map((row) => (row.weightedCentiminutes / averageWeighted) * 100);
+    if (percents.length) {
+      minRelative = Math.round(Math.min(...percents));
+      maxRelative = Math.round(Math.max(...percents));
+    }
+  }
+  return {
+    comparableCount: comparable.length,
+    incompleteCount: analysis.stats.incompleteCount,
+    provisionalCount: analysis.stats.provisionalCount,
+    averageNetMinutes: analysis.stats.averageNetMinutes,
+    minimumNetMinutes: analysis.stats.minimumNetMinutes,
+    maximumNetMinutes: analysis.stats.maximumNetMinutes,
+    netSpreadMinutes: analysis.stats.netSpreadMinutes,
+    averageWeightedCentiminutes: analysis.stats.averageWeightedCentiminutes,
+    minRelativeWorkloadPercent: minRelative,
+    maxRelativeWorkloadPercent: maxRelative,
+    consecutiveDayRepeats: analysis.rows.reduce((sum, row) => sum + row.consecutiveDayRepeats, 0),
+    sameDayRepeats: analysis.rows.reduce((sum, row) => sum + row.sameDayRepeats, 0),
+    separatedRepeats: analysis.rows.reduce((sum, row) => sum + row.separateDayRepeats, 0),
+  };
+}
+
+/** Soft fairness targets from the SG-19 specification. They are disclosure
+    thresholds, never hard constraints or guarantees. */
+export interface HyroxFairnessTargetResult {
+  key: "net-spread" | "workload-range" | "consecutive-repeats";
+  label: string;
+  achieved: boolean | null;
+  detail: string;
+}
+
+export function evaluateFairnessTargets(metrics: HyroxFairnessMetrics): HyroxFairnessTargetResult[] {
+  return [
+    {
+      key: "net-spread",
+      label: "Working-hour spread within 60 minutes",
+      achieved: metrics.netSpreadMinutes === null || metrics.comparableCount < 2 ? null : metrics.netSpreadMinutes <= 60,
+      detail: metrics.netSpreadMinutes === null ? "insufficient comparable data" : `spread ${formatWorkloadMinutes(metrics.netSpreadMinutes)}`,
+    },
+    {
+      key: "workload-range",
+      label: "Relative workload within 95–105%",
+      achieved: metrics.minRelativeWorkloadPercent === null || metrics.maxRelativeWorkloadPercent === null ? null
+        : metrics.minRelativeWorkloadPercent >= 95 && metrics.maxRelativeWorkloadPercent <= 105,
+      detail: metrics.minRelativeWorkloadPercent === null ? "insufficient comparable data" : `range ${metrics.minRelativeWorkloadPercent}–${metrics.maxRelativeWorkloadPercent}%`,
+    },
+    {
+      key: "consecutive-repeats",
+      label: "Zero consecutive-day station repetitions",
+      achieved: metrics.consecutiveDayRepeats === 0,
+      detail: metrics.consecutiveDayRepeats === 0 ? "none" : `${metrics.consecutiveDayRepeats} remaining`,
+    },
+  ];
 }
 
 /** Calculate deterministic workload estimates for the complete current HYROX
@@ -920,7 +1046,7 @@ export function calculateHyroxWorkload(
     const tag = cleanTag(photographer.acronym || photographer.name);
     if (!tag) continue;
     const dayRows: HyroxWorkloadDaySummary[] = [];
-    const primaryFacts: { date: string; shift: number; stationIndex: number }[] = [];
+    const primaryFacts: { date: string; shift: number; stationIndex: number; station: string }[] = [];
     const personIncomplete = new Set<string>();
     const personProvisional = new Set<string>();
 
@@ -1071,7 +1197,7 @@ export function calculateHyroxWorkload(
           }
         }
         if (item.estimatedBreakMinutes) addDayReason(daySummary, "provisionalReasons", "break deduction is an explicit preliminary estimate");
-        if (item.role === "primary") primaryFacts.push({ date, shift: item.shift, stationIndex: item.stationIndex });
+        if (item.role === "primary") primaryFacts.push({ date, shift: item.shift, stationIndex: item.stationIndex, station: item.station });
         daySummary.netMinutes += item.netMinutes;
         daySummary.weightedCentiminutes += item.weightedCentiminutes;
         daySummary.assignments.push(item);

@@ -23,7 +23,11 @@ import { canon, canonScopeContent, stripTacticScopeMeta, withTacticScopeMeta } f
 import {
   calculateHyroxWorkload,
   createHyroxWorkloadResolver,
+  evaluateFairnessTargets,
   normalizeHyroxWorkloadConfig,
+  summarizeFairnessMetrics,
+  type HyroxFairnessMetrics,
+  type HyroxFairnessTargetResult,
   type HyroxWorkloadAnalysisResult,
 } from "@/lib/hyrox-workload";
 
@@ -179,6 +183,7 @@ export interface RotationSummary {
   workload: RotationWorkloadRow[];
   workloadIntelligence?: HyroxWorkloadAnalysisResult;
   optimization?: RotationOptimizationSummary;
+  fairness?: RotationFairnessComparison;
   soft: {
     sameDayStationRepeats: number;
     consecutiveDayStationRepeats: number;
@@ -188,6 +193,19 @@ export interface RotationSummary {
     equipmentRed: number;
     equipmentUnknown: number;
   };
+}
+
+/** Current-vs-generated event-level fairness comparison. Both columns derive
+    from the same shared calculation, scope and configuration. `currentReliable`
+    is false when the pre-existing tactic is too incomplete to serve as a
+    meaningful baseline; the UI must then avoid presenting its low numbers as
+    evidence of fairness. */
+export interface RotationFairnessComparison {
+  current: HyroxFairnessMetrics;
+  generated: HyroxFairnessMetrics;
+  currentReliable: boolean;
+  targets: HyroxFairnessTargetResult[];
+  note: string;
 }
 
 export interface RotationGeneration {
@@ -1117,8 +1135,12 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
           }
         }
         const relevantFacts = facts.filter((f) => f.tag === tag && f.stationIndex === demand.stationIndex);
-        if (config.options.avoidSameDayRepeats && relevantFacts.some((f) => f.date === unit.date && f.shift !== unit.shift)) cost += 900;
-        if (config.options.avoidConsecutiveDays && relevantFacts.some((f) => f.date === prevDate || f.date === nextDate)) cost += 700;
+        // Repetition severity ordering is deliberate and matches the TL's
+        // operational priorities: calendar-consecutive-day repetition is the
+        // most fatiguing and carries the strongest penalty, same-day cross-shift
+        // repetition is second, and non-consecutive separation is the mildest.
+        if (config.options.avoidConsecutiveDays && relevantFacts.some((f) => f.date === prevDate || f.date === nextDate)) cost += 1000;
+        if (config.options.avoidSameDayRepeats && relevantFacts.some((f) => f.date === unit.date && f.shift !== unit.shift)) cost += 600;
         if (config.options.avoidSeparateRepeats) {
           const separate = relevantFacts.filter((f) => f.date !== prevDate && f.date !== nextDate && f.date !== unit.date).length;
           // Once minute/difficulty fairness is active, its cumulative quadratic
@@ -1126,7 +1148,7 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
           // Scale the separated-repeat preference within that multi-objective
           // context so fairness does not silently sacrifice rotation quality.
           const workloadObjectives = !!(config.options.balanceWorkingHours || config.options.balanceWeightedWorkload);
-          cost += separate * (workloadObjectives ? 600 : 180);
+          cost += separate * (workloadObjectives ? 300 : 180);
         }
         if (config.options.preferEquipmentFit) {
           const fit = fitForTag(tag, demand.stationIndex);
@@ -1368,13 +1390,35 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
         if (pos.hard) total.hard++;
       }
 
-      // Squared normalized values are deterministic, availability-aware fairness
-      // penalties. Minutes and weighted workload remain separate objectives.
+      // Transparent normalized multi-objective scoring. All fairness terms are
+      // dimensionless relative deviations from the comparable-team mean, so
+      // minutes, workload points and repetition counts are never mixed raw.
+      //
+      // Exchange rates (documented, deliberate):
+      // - A fairness term of 1.0 corresponds to one photographer deviating 10%
+      //   from the comparable mean in one dimension (deviation^2 = 0.01, x100).
+      // - One consecutive-day repetition costs 240: only worth accepting when it
+      //   repairs a very large fairness deviation (~49% max-deviation scale).
+      //   This makes zero consecutive repetitions the preferred outcome without
+      //   turning repetition avoidance into an unconditional hard constraint.
+      // - Same-day repetition costs 120, separated repetition 40: strictly
+      //   weaker than the consecutive-day penalty, matching TL priority.
+      // - Hard-station concentration, long single days and equipment/preservation
+      //   remain secondary: small coefficients that break near-ties but cannot
+      //   dominate the three primary objectives.
       let minuteTerm = 0;
       let weightedTerm = 0;
       let hardTerm = 0;
       const fullOpportunityTags = new Set([...totals.keys()].filter((tag) => (opportunities.get(tag) || 0) >= scopeUnits.length));
       const fairnessTags = fullOpportunityTags.size ? fullOpportunityTags : new Set(totals.keys());
+      const fairnessList = [...fairnessTags].map((tag) => totals.get(tag)!);
+      const meanNet = fairnessList.length ? fairnessList.reduce((sum, total) => sum + total.net, 0) / fairnessList.length : 0;
+      const meanWeighted = fairnessList.length ? fairnessList.reduce((sum, total) => sum + total.weighted, 0) / fairnessList.length : 0;
+      let meanSqNetDev = 0;
+      let meanSqWeightedDev = 0;
+      let maxNetDev = 0;
+      let maxWeightedDev = 0;
+      let fairnessCount = 0;
       let minNet = Number.POSITIVE_INFINITY;
       let maxNet = 0;
       let minWeighted = Number.POSITIVE_INFINITY;
@@ -1385,6 +1429,9 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
         const normalizedWeightedHours = (total.weighted / 100 / opportunity) / 60;
         const absoluteHours = total.net / 60;
         const absoluteWeightedHours = total.weighted / 6000;
+        // Per-availability load penalties remain for every photographer so a
+        // part-event photographer is never overloaded relative to their own
+        // availability; they are small absolute terms, not fairness comparisons.
         minuteTerm += normalizedHours * normalizedHours + absoluteHours * absoluteHours * 0.5;
         weightedTerm += normalizedWeightedHours * normalizedWeightedHours + absoluteWeightedHours * absoluteWeightedHours * 0.5;
         hardTerm += total.hard * total.hard;
@@ -1393,8 +1440,33 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
           maxNet = Math.max(maxNet, total.net);
           minWeighted = Math.min(minWeighted, total.weighted);
           maxWeighted = Math.max(maxWeighted, total.weighted);
+          if (meanNet > 0) {
+            const dev = total.net / meanNet - 1;
+            meanSqNetDev += dev * dev;
+            maxNetDev = Math.max(maxNetDev, Math.abs(dev));
+          }
+          if (meanWeighted > 0) {
+            const dev = total.weighted / meanWeighted - 1;
+            meanSqWeightedDev += dev * dev;
+            maxWeightedDev = Math.max(maxWeightedDev, Math.abs(dev));
+          }
+          fairnessCount++;
         }
       }
+      if (fairnessCount > 1) {
+        meanSqNetDev /= fairnessCount;
+        meanSqWeightedDev /= fairnessCount;
+      } else {
+        meanSqNetDev = 0;
+        meanSqWeightedDev = 0;
+      }
+      // Mean-squared deviation distributes load across the team; the squared
+      // maximum deviation additionally implements minimax fairness so one
+      // photographer cannot carry a disproportionate share while averages look
+      // balanced. Net minutes and weighted workload stay separate dimensions:
+      // difficulty weighting can never conceal excessive hours or vice versa.
+      const normalizedNetFairness = (meanSqNetDev + maxNetDev * maxNetDev) * 100;
+      const normalizedWeightedFairness = (meanSqWeightedDev + maxWeightedDev * maxWeightedDev) * 100;
       const netSpreadHours = Number.isFinite(minNet) ? (maxNet - minNet) / 60 : 0;
       const weightedSpreadHours = Number.isFinite(minWeighted) ? (maxWeighted - minWeighted) / 6000 : 0;
 
@@ -1483,8 +1555,8 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
         }
       }
 
-      return minuteTerm * 12 + weightedTerm * 8 + netSpreadHours * 120 + weightedSpreadHours * 100 + hardTerm * 6 + longDayTerm * 4 +
-        sameDayRepeats * 400 + consecutiveRepeats * 300 + separateRepeats * 600 +
+      return normalizedNetFairness * 12 + normalizedWeightedFairness * 8 + minuteTerm * 2 + weightedTerm * 1.5 + netSpreadHours * 30 + weightedSpreadHours * 25 + hardTerm * 6 + longDayTerm * 4 +
+        consecutiveRepeats * 240 + sameDayRepeats * 120 + separateRepeats * 40 +
         hardShiftSequences * 350 + hardDaySequences * 180 + pushPullPairs * 150 + equipmentTerm + preservationTerm;
     };
 
@@ -1495,8 +1567,8 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
       return totals;
     };
 
-    const MAX_REFINEMENT_EVALUATIONS = 900;
-    const MAX_REFINEMENT_CHANGES = 24;
+    const MAX_REFINEMENT_EVALUATIONS = 1200;
+    const MAX_REFINEMENT_CHANGES = 28;
     while (refinementChanges < MAX_REFINEMENT_CHANGES && refinementEvaluations < MAX_REFINEMENT_EVALUATIONS) {
       const currentObjective = evaluate();
       const totals = burden();
@@ -1566,6 +1638,54 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
         if (refinementEvaluations >= MAX_REFINEMENT_EVALUATIONS) break;
       }
 
+      // Targeted consecutive-day repetition repair. The burden-ranked passes
+      // above optimize fairness but only incidentally inspect the assignments
+      // that actually create repetitions. Because consecutive-day repetition is
+      // a primary objective, positions whose station already occurs on a
+      // calendar-adjacent day (in either mutable or fixed/locked context) are
+      // explicitly tried against every eligible receiver, plus cross-day swaps
+      // with positions on the adjacent days. All candidates flow through the
+      // same evaluate() and canAssign() hard-constraint gate, so a repair is
+      // only ever accepted when it improves the complete event objective.
+      {
+        const occurrenceDates = new Map<string, Set<string>>();
+        const noteOccurrence = (tag: string, stationIndex: number, date: string) => {
+          const key = `${tag}|${stationIndex}`;
+          if (!occurrenceDates.has(key)) occurrenceDates.set(key, new Set());
+          occurrenceDates.get(key)!.add(date);
+        };
+        for (const fact of fixedFacts) noteOccurrence(fact.tag, fact.stationIndex, fact.date);
+        for (const pos of positions) noteOccurrence(pos.tag, pos.stationIndex, pos.date);
+        const repeatInvolved: number[] = [];
+        positions.forEach((pos, index) => {
+          const dates = occurrenceDates.get(`${pos.tag}|${pos.stationIndex}`);
+          if (!dates) return;
+          if (dates.has(addDaysYmd(pos.date, 1)) || dates.has(addDaysYmd(pos.date, -1))) repeatInvolved.push(index);
+        });
+        if (repeatInvolved.length) {
+          const allReceivers = [...prepared.rosterIndex.keys()]
+            .filter((tag) => prepared.photoCfg.get(tag)?.eligible)
+            .sort((a, b) => a.localeCompare(b));
+          for (const index of repeatInvolved) {
+            for (const receiver of allReceivers) considerMove(index, receiver);
+            if (refinementEvaluations >= MAX_REFINEMENT_EVALUATIONS) break;
+          }
+          // Cross-day swaps: exchange the repeat-involved assignment with an
+          // assignment on the adjacent day so the photographer rotates off the
+          // repeated station entirely instead of merely reshuffling same-day load.
+          for (const index of repeatInvolved) {
+            if (refinementEvaluations >= MAX_REFINEMENT_EVALUATIONS) break;
+            const pos = positions[index];
+            const partners = positions
+              .map((other, otherIndex) => ({ other, otherIndex }))
+              .filter(({ other, otherIndex }) => otherIndex !== index && (other.date === addDaysYmd(pos.date, 1) || other.date === addDaysYmd(pos.date, -1)))
+              .sort((a, b) => a.other.date.localeCompare(b.other.date) || a.other.shift - b.other.shift || a.otherIndex - b.otherIndex)
+              .slice(0, 12);
+            for (const { otherIndex } of partners) considerSwap(index, otherIndex);
+          }
+        }
+      }
+
       const chosen = best as { type: "move" | "swap"; a: number; b: number; tag: string; objective: number } | null;
       if (!chosen) break;
       if (chosen.type === "move") positions[chosen.a].tag = chosen.tag;
@@ -1599,6 +1719,32 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     scopeUnits: analysisScopeUnits,
   });
   summary.workloadIntelligence = exactAfterRefinement;
+
+  // Current-vs-generated fairness comparison. The pre-generation tactic is the
+  // untouched prepared input; both sides use the identical calculation, scope,
+  // participation and workload configuration, so only equivalent data is ever
+  // compared. A sparse pre-existing tactic is flagged unreliable rather than
+  // presented as a deceptively "light" baseline.
+  const currentAnalysis = calculateHyroxWorkload({ ...event, hyrox: prepared.days }, {
+    config: config.workload,
+    participation,
+    scopeUnits: analysisScopeUnits,
+  });
+  const currentMetrics = summarizeFairnessMetrics(currentAnalysis);
+  const generatedMetrics = summarizeFairnessMetrics(exactAfterRefinement);
+  const currentPrimaryMinutes = currentAnalysis.rows.reduce((sum, row) => sum + row.primaryMinutes, 0);
+  const generatedPrimaryMinutes = exactAfterRefinement.rows.reduce((sum, row) => sum + row.primaryMinutes, 0);
+  const currentReliable = currentMetrics.comparableCount >= 2 && currentPrimaryMinutes >= generatedPrimaryMinutes * 0.5;
+  summary.fairness = {
+    current: currentMetrics,
+    generated: generatedMetrics,
+    currentReliable,
+    targets: evaluateFairnessTargets(generatedMetrics),
+    note: currentReliable
+      ? "Both columns use the identical calculation, scope and assumptions. Generated values describe the proposal only; nothing is applied until the Team Leader applies it."
+      : "The existing tactic is too incomplete for a meaningful baseline comparison; its lower numbers reflect missing assignments, not fairness.",
+  };
+
   summary.optimization = {
     strategy: "bounded-deterministic-refinement",
     evaluations: refinementEvaluations,
