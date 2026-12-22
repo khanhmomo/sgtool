@@ -56,7 +56,7 @@ function Breakdown({ row }: { row: HyroxWorkloadPersonSummary }) {
           <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-700">
             {row.repeatDetails.map((detail, index) => (
               <li key={`${detail.stationIndex}-${detail.kind}-${index}`}>
-                <b>{detail.station}</b> {detail.kind === "consecutive-day" ? "repeated on consecutive calendar days" : detail.kind === "same-day" ? "repeated within the same day" : "repeated on non-consecutive days"}:{" "}
+                <b>{detail.station}</b> {detail.kind === "consecutive-day" ? "repeated on consecutive calendar days" : detail.kind === "same-day" ? "repeated within the same day — prohibited in generated rotations" : "repeated on non-consecutive days"}:{" "}
                 {detail.occurrences.map((occ) => `${occ.date} — Shift ${occ.shift + 1}`).join(" · ")}
               </li>
             ))}
@@ -243,7 +243,7 @@ export default function HyroxWorkloadTable({ analysis, compact = false }: {
                   <td className="px-3 py-2 text-right font-bold text-slate-900">{formatWorkloadScore(row.weightedCentiminutes)}{relativeLabel(row, stats.averageWeightedCentiminutes) ? <span className={cn("block text-[10px] font-semibold", relativeTone(row, stats.averageWeightedCentiminutes))}>{relativeLabel(row, stats.averageWeightedCentiminutes)}</span> : null}</td>
                   <td className="px-3 py-2 text-right">{row.hardAssignments}</td>
                   <td className={cn("px-3 py-2 text-right", row.consecutiveDayRepeats > 0 && "font-bold text-amber-700")}>{row.consecutiveDayRepeats}</td>
-                  <td className="px-3 py-2 text-right">{row.sameDayRepeats + row.separateDayRepeats}<span className="block text-[10px] font-semibold text-slate-400">{row.sameDayRepeats} same-day · {row.separateDayRepeats} separated</span></td>
+                  <td className="px-3 py-2 text-right">{row.sameDayRepeats + row.separateDayRepeats}<span className={cn("block text-[10px]", row.sameDayRepeats > 0 ? "font-bold text-red-700" : "font-semibold text-slate-400")}>{row.sameDayRepeats} same-day{row.sameDayRepeats > 0 ? " (prohibited)" : ""} · {row.separateDayRepeats} separated</span></td>
                   <td className="px-3 py-2" title={reasonTitle(row)}>{statusBadge(row)}</td>
                 </tr>
                 {open ? <tr className="border-t border-slate-100"><td colSpan={8} className="px-3 py-3"><Breakdown row={row} /></td></tr> : null}

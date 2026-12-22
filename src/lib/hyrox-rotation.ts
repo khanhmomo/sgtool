@@ -334,7 +334,10 @@ export function canonicalRotationConfig(config: RotationConfig, workloadFallback
       .sort((a, b) => cellKey(a.date, a.shift, a.stationIndex).localeCompare(cellKey(b.date, b.shift, b.stationIndex))),
     options: {
       avoidConsecutiveDays: !!config.options?.avoidConsecutiveDays,
-      avoidSameDayRepeats: !!config.options?.avoidSameDayRepeats,
+      // Mandatory station rotation between shifts is a hard constraint, never
+      // a preference: the flag is retained for backward-compatible transport
+      // but is always enforced regardless of the caller's value.
+      avoidSameDayRepeats: true,
       avoidSeparateRepeats: !!config.options?.avoidSeparateRepeats,
       balanceWorkload: !!config.options?.balanceWorkload,
       balanceWorkingHours: config.options?.balanceWorkingHours ?? !!config.options?.balanceWorkload,
@@ -1077,6 +1080,7 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     const prevDate = addDaysYmd(unit.date, -1);
     const nextDate = addDaysYmd(unit.date, 1);
 
+    const rotationExcluded: { tag: string; stationIndex: number }[] = [];
     for (const demand of demands) {
       const list: { tag: string; cost: number }[] = [];
       for (const tag of photographerOrder) {
@@ -1135,12 +1139,20 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
           }
         }
         const relevantFacts = facts.filter((f) => f.tag === tag && f.stationIndex === demand.stationIndex);
+        // HARD CONSTRAINT — mandatory station rotation: a photographer must
+        // never repeat a primary station across different shifts on the same
+        // day. This is a candidate exclusion, not a cost; no fairness or
+        // repetition objective can ever justify it. Facts include locked,
+        // generated and out-of-scope assignments, so the whole day is enforced.
+        if (relevantFacts.some((f) => f.date === unit.date && f.shift !== unit.shift)) {
+          rotationExcluded.push({ tag, stationIndex: demand.stationIndex });
+          continue;
+        }
         // Repetition severity ordering is deliberate and matches the TL's
         // operational priorities: calendar-consecutive-day repetition is the
-        // most fatiguing and carries the strongest penalty, same-day cross-shift
-        // repetition is second, and non-consecutive separation is the mildest.
+        // most fatiguing and carries the strongest repetition penalty, while
+        // non-consecutive separation is the mildest.
         if (config.options.avoidConsecutiveDays && relevantFacts.some((f) => f.date === prevDate || f.date === nextDate)) cost += 1000;
-        if (config.options.avoidSameDayRepeats && relevantFacts.some((f) => f.date === unit.date && f.shift !== unit.shift)) cost += 600;
         if (config.options.avoidSeparateRepeats) {
           const separate = relevantFacts.filter((f) => f.date !== prevDate && f.date !== nextDate && f.date !== unit.date).length;
           // Once minute/difficulty fairness is active, its cumulative quadratic
@@ -1166,9 +1178,12 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     const requiredFlow = demands.reduce((n, d) => n + d.slots, 0);
     const assigned = assignShiftByFlow(demands, candidates, photographerOrder, requiredFlow);
     if (!assigned.ok) {
+      const rotationNote = rotationExcluded.length
+        ? ` Mandatory station rotation excluded ${[...new Set(rotationExcluded.map((entry) => `${entry.tag} at ${stations[entry.stationIndex]}`))].slice(0, 6).join(", ")} because ${rotationExcluded.length === 1 ? "that photographer is" : "they are"} already assigned to the same station on another shift of this day. Adjust conflicting locks, qualifications or staffing and regenerate.`
+        : "";
       problems.push(problem(
         "simultaneous-assignment-impossible",
-        `No simultaneous assignment satisfies eligibility, availability, qualification and one-station-per-photographer constraints on ${unit.date}, shift ${unit.shift + 1}.`,
+        `No simultaneous assignment satisfies the hard constraints (coverage, availability, qualification, one-station-per-photographer, mandatory station rotation between shifts) on ${unit.date}, shift ${unit.shift + 1}.${rotationNote}`,
         { date: unit.date, shift: unit.shift }
       ));
       continue;
@@ -1369,14 +1384,32 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
       return usage;
     };
 
+    // HARD CONSTRAINT — mandatory station rotation. A candidate ownership is
+    // invalid if the photographer already holds the same station on a different
+    // shift of the same day anywhere in the event context: fixed locked or
+    // out-of-scope facts, or current mutable positions other than the ones
+    // being moved. No objective improvement can ever excuse it.
+    const violatesSameDayRotation = (tag: string, pos: RefinePosition, omit: Set<number>) => {
+      for (const fact of fixedFacts) {
+        if (fact.tag === tag && fact.stationIndex === pos.stationIndex && fact.date === pos.date && fact.shift !== pos.shift) return true;
+      }
+      for (let index = 0; index < positions.length; index++) {
+        if (omit.has(index)) continue;
+        const other = positions[index];
+        if (other.tag === tag && other.stationIndex === pos.stationIndex && other.date === pos.date && other.shift !== pos.shift) return true;
+      }
+      return false;
+    };
+
     const canAssign = (tag: string, pos: RefinePosition, posIndex: number, usage: Map<string, Set<string>>, extraOmit = -1) => {
       const cfg = prepared.photoCfg.get(tag);
       if (!cfg?.eligible) return false;
       if (cfg.unavailable.includes(unitKey(pos.date, pos.shift))) return false;
       if (prepared.jumperByDate.get(pos.date)?.has(tag)) return false;
       if (cfg.allowedStations !== null && !cfg.allowedStations.includes(pos.stationIndex)) return false;
-      void posIndex;
-      void extraOmit;
+      const omit = new Set<number>([posIndex]);
+      if (extraOmit >= 0) omit.add(extraOmit);
+      if (violatesSameDayRotation(tag, pos, omit)) return false;
       return !usage.get(unitKey(pos.date, pos.shift))?.has(tag);
     };
 
@@ -1401,7 +1434,8 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
       //   repairs a very large fairness deviation (~49% max-deviation scale).
       //   This makes zero consecutive repetitions the preferred outcome without
       //   turning repetition avoidance into an unconditional hard constraint.
-      // - Same-day repetition costs 120, separated repetition 40: strictly
+      // - Same-day repetition is a hard constraint and impossible here; it is
+      //   counted for disclosure only. Separated repetition costs 40: strictly
       //   weaker than the consecutive-day penalty, matching TL priority.
       // - Hard-station concentration, long single days and equipment/preservation
       //   remain secondary: small coefficients that break near-ties but cannot
@@ -1555,8 +1589,9 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
         }
       }
 
+      void sameDayRepeats; // hard-constrained to zero within mutable context; counted above for disclosure only
       return normalizedNetFairness * 12 + normalizedWeightedFairness * 8 + minuteTerm * 2 + weightedTerm * 1.5 + netSpreadHours * 30 + weightedSpreadHours * 25 + hardTerm * 6 + longDayTerm * 4 +
-        consecutiveRepeats * 240 + sameDayRepeats * 120 + separateRepeats * 40 +
+        consecutiveRepeats * 240 + separateRepeats * 40 +
         hardShiftSequences * 350 + hardDaySequences * 180 + pushPullPairs * 150 + equipmentTerm + preservationTerm;
     };
 
@@ -1600,7 +1635,7 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
         const b = positions[bi];
         if (a.tag === b.tag) return;
         const usage = unitUsage(new Set([ai, bi]));
-        if (!canAssign(b.tag, a, ai, usage) || !canAssign(a.tag, b, bi, usage)) return;
+        if (!canAssign(b.tag, a, ai, usage, bi) || !canAssign(a.tag, b, bi, usage, ai)) return;
         const at = a.tag;
         const bt = b.tag;
         a.tag = bt;
@@ -1794,6 +1829,42 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
           problems.push(problem("validation-simultaneous", `${tag} is assigned to two primary stations in the same shift.`, { date: unit.date, shift: unit.shift, stationIndex, subject: tag }));
         }
         used.set(tag, stationIndex);
+      }
+    }
+  }
+  // HARD CONSTRAINT validation — mandatory station rotation. Validation covers
+  // every shift of each scope-touched day, including locked cells and shifts
+  // outside the selected scope, so a generated rotation can never inherit or
+  // preserve a same-day station repetition on a day it touches. Because the
+  // generator itself can never create one, any violation found here originates
+  // in conflicting locked or pre-existing assignments and is infeasible: it is
+  // reported with the affected photographer, date, station and shifts rather
+  // than silently relaxed.
+  const scopedDates = [...new Set(scopeUnits.map((unit) => unit.date))].sort();
+  for (const date of scopedDates) {
+    const day = workingByDate.get(date)!;
+    const occurrences = new Map<string, Map<number, Set<number>>>();
+    day.tactic.shifts.forEach((shiftRows, shiftIndex) => {
+      shiftRows.forEach((stationPlan) => {
+        const stationIndex = conceptualStationIndex(stations, stationPlan.station);
+        if (!shootingIndexes.includes(stationIndex)) return;
+        for (const tag of stationPlan.photographers || []) {
+          if (!occurrences.has(tag)) occurrences.set(tag, new Map());
+          const byStation = occurrences.get(tag)!;
+          if (!byStation.has(stationIndex)) byStation.set(stationIndex, new Set());
+          byStation.get(stationIndex)!.add(shiftIndex);
+        }
+      });
+    });
+    for (const [tag, byStation] of [...occurrences.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      for (const [stationIndex, shifts] of [...byStation.entries()].sort(([a], [b]) => a - b)) {
+        if (shifts.size <= 1) continue;
+        const shiftList = [...shifts].sort((a, b) => a - b).map((shift) => `shift ${shift + 1}`).join(" and ");
+        problems.push(problem(
+          "same-day-station-repetition",
+          `${tag} is assigned to ${stations[stationIndex]} in ${shiftList} on ${date}. Same-day station repetition violates the mandatory station-rotation constraint; adjust the conflicting locked or pre-existing assignments, qualifications or staffing and regenerate.`,
+          { date, stationIndex, subject: tag }
+        ));
       }
     }
   }

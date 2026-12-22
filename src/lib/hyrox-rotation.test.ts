@@ -142,6 +142,42 @@ describe("HYROX deterministic rotation generator", () => {
     expect(result.summary.soft.consecutiveDayStationRepeats).toBe(0);
   });
 
+  it("enforces mandatory same-day station rotation as a hard constraint even when the legacy flag is false", () => {
+    const people = roster(8);
+    const d1 = day(D1, 2);
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }]);
+    cfg.options.avoidSameDayRepeats = false; // caller cannot disable the hard constraint
+    const result = generateHyroxRotation(event({ photographers: people, days: [d1] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    const byTag = new Map<string, Set<number>>();
+    for (const shiftIndex of [0, 1]) {
+      for (const cell of result.cells.filter((c) => c.shift === shiftIndex)) {
+        for (const tag of cell.after) {
+          const key = `${tag}|${cell.stationIndex}`;
+          expect(byTag.has(key), `${tag} repeated station ${cell.stationIndex} across shifts on ${D1}`).toBe(false);
+          byTag.set(key, new Set([shiftIndex]));
+        }
+      }
+    }
+    expect(result.summary.soft.sameDayStationRepeats).toBe(0);
+  });
+
+  it("reports conflicting locks that make mandatory station rotation impossible instead of relaxing it", () => {
+    const people = roster(8);
+    const d1 = day(D1, 2);
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }]);
+    cfg.locks = [
+      { date: D1, shift: 0, stationIndex: 1, photographers: ["AA"] },
+      { date: D1, shift: 1, stationIndex: 1, photographers: ["AA"] },
+    ];
+    const result = generateHyroxRotation(event({ photographers: people, days: [d1] }), cfg);
+    expect(result.ok).toBe(false);
+    const repetition = result.problems.find((p) => p.code === "same-day-station-repetition");
+    expect(repetition, JSON.stringify(result.problems)).toBeTruthy();
+    expect(repetition!.message).toContain("AA");
+    expect(repetition!.message).toContain(D1);
+  });
+
   it("handles multiple shifts and reduces unnecessary same-day station repetition", () => {
     const people = roster(8);
     const d1 = day(D1, 2);

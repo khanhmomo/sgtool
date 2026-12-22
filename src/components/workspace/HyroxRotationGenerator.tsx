@@ -1154,9 +1154,12 @@ export default function HyroxRotationGenerator({
                     <Section title="Advanced rotation preferences" hint="Advisory goals used after hard constraints are satisfied.">
                       <div className="px-4 py-3">
                         <div className="grid gap-x-4 gap-y-2 text-sm leading-snug text-slate-700 sm:grid-cols-2 xl:grid-cols-1">
+                          <div className="flex min-h-8 items-start gap-2 rounded-md bg-emerald-50 px-2 py-1.5 ring-1 ring-emerald-200 sm:col-span-2 xl:col-span-1">
+                            <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-600" />
+                            <span><b>Station changes between shifts — Required.</b> A photographer never repeats a primary station across shifts on the same day. This is a hard constraint, not a preference.</span>
+                          </div>
                           {([
                             ["avoidConsecutiveDays", "Avoid consecutive-day repeats"],
-                            ["avoidSameDayRepeats", "Avoid same-day shift repeats"],
                             ["avoidSeparateRepeats", "Avoid separated repeats"],
                             ["balanceWorkload", "Balance assignment counts (legacy)"],
                             ["preferEquipmentFit", "Prefer verified Station fit"],
@@ -1488,7 +1491,11 @@ export default function HyroxRotationGenerator({
                               <div className="grid gap-4">
                                 <div className="space-y-2 text-sm leading-relaxed text-slate-700">
                                   <p><b>{preview.generation.summary.filledSlots}/{preview.generation.summary.targetSlots}</b> target slots filled · <b>{preview.generation.summary.changedCells}</b> changed cells · <b>{preview.generation.summary.lockedCells}</b> locked cells preserved</p>
-                                  <p>Soft repeats: same-day shift {preview.generation.summary.soft.sameDayStationRepeats} · consecutive-day {preview.generation.summary.soft.consecutiveDayStationRepeats} · separated {preview.generation.summary.soft.separateDayStationRepeats}</p>
+                                  <p className="flex items-start gap-1.5 rounded-md bg-emerald-50 px-2 py-1.5 text-emerald-900 ring-1 ring-emerald-200">
+                                    <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-600" />
+                                    <span><b>Mandatory station rotation satisfied:</b> zero same-day primary station repetitions across every shift of each generated day, including locked and out-of-scope assignments.</span>
+                                  </p>
+                                  <p>Soft repeats: consecutive-day {preview.generation.summary.soft.consecutiveDayStationRepeats} · separated {preview.generation.summary.soft.separateDayStationRepeats}</p>
                                   <p>Station fit of generated slots: green {preview.generation.summary.soft.equipmentGreen} · yellow {preview.generation.summary.soft.equipmentYellow} · red {preview.generation.summary.soft.equipmentRed} · unknown {preview.generation.summary.soft.equipmentUnknown}</p>
                                   {preview.generation.summary.optimization && (
                                     <p className="rounded-md bg-blue-50 px-2 py-1.5 text-xs leading-snug text-blue-800">

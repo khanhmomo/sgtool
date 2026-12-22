@@ -25,11 +25,11 @@ const TONES = {
     card: "border-orange-200 bg-orange-50/70",
   },
   sameDay: {
-    label: "Same day",
-    border: "border-yellow-500",
-    text: "text-yellow-700",
-    badge: "border-yellow-200 bg-yellow-100 text-yellow-700",
-    card: "border-yellow-200 bg-yellow-50/70",
+    label: "Prohibited in generated rotations",
+    border: "border-red-500",
+    text: "text-red-700",
+    badge: "border-red-200 bg-red-100 text-red-700",
+    card: "border-red-200 bg-red-50/70",
   },
 } as const;
 
@@ -43,8 +43,8 @@ const RULE_TEXT: Record<HyroxDuplicateRule, { title: string; description: string
     description: "Same photographer returns to the same station on separated event days.",
   },
   sameDay: {
-    title: "Same-day shift repeats",
-    description: "Same photographer covers the same station in multiple shifts on one day.",
+    title: "Same-day station repetition",
+    description: "A photographer repeats a primary station across shifts on one day. This violates the mandatory station-rotation rule — generated rotations never contain it; resolve manually edited cases by changing one of the assignments.",
   },
 };
 
