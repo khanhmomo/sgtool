@@ -141,9 +141,12 @@ function relativeTone(row: HyroxWorkloadPersonSummary, averageWeightedCentiminut
 
 /** Shared read-only workload presentation. Generator Review and HYROX Analysis
     both receive the same calculation object, preventing divergent displays. */
-export default function HyroxWorkloadTable({ analysis, compact = false }: {
+export default function HyroxWorkloadTable({ analysis, compact = false, showSummary = true }: {
   analysis: HyroxWorkloadAnalysisResult;
   compact?: boolean;
+  /** Analysis uses the event summary cards by default; rotation Review suppresses
+      them because its Overview already owns event-level KPIs. */
+  showSummary?: boolean;
 }) {
   const [sort, setSort] = useState<SortKey>("hours");
   const [expanded, setExpanded] = useState("");
@@ -166,7 +169,7 @@ export default function HyroxWorkloadTable({ analysis, compact = false }: {
 
   return (
     <div className="space-y-3">
-      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+      {showSummary && <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-lg bg-slate-50 px-3 py-2 ring-1 ring-slate-200">
           <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Average net working time</p>
           <p className="mt-1 text-lg font-black text-slate-900">{stats.averageNetMinutes === null ? "—" : formatWorkloadMinutes(stats.averageNetMinutes)}</p>
@@ -187,9 +190,9 @@ export default function HyroxWorkloadTable({ analysis, compact = false }: {
           <p className="mt-1 text-lg font-black text-slate-900">{stats.incompleteCount}<span className="text-sm font-bold text-slate-500"> incomplete</span></p>
           <p className="text-[11px] text-slate-500">{stats.provisionalCount} provisional</p>
         </div>
-      </div>
+      </div>}
 
-      {showSpreadWarning && (
+      {showSummary && showSpreadWarning && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-snug text-amber-900">
           <TriangleAlert size={14} className="mt-0.5 shrink-0" />
           <span>The largest net-time difference is {formatWorkloadMinutes(stats.netSpreadMinutes || 0)}. Review the breakdowns and constraints; this is a comparison signal, not a universal fairness threshold.</span>
@@ -209,12 +212,13 @@ export default function HyroxWorkloadTable({ analysis, compact = false }: {
       </div>
 
       <div className="hidden overflow-x-auto rounded-lg border border-slate-200 md:block">
-        <table className="w-full min-w-[820px] text-left text-sm">
+        <table className="w-full min-w-[880px] text-left text-sm">
           <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
             <tr>
               <th className="w-10 px-2 py-2" aria-label="expand" />
               <th className="px-3 py-2">Photographer</th>
               <th className="px-3 py-2 text-right">Est. hours</th>
+              <th className="px-3 py-2 text-right">Est. breaks</th>
               <th className="px-3 py-2 text-right">vs avg</th>
               <th className="px-3 py-2 text-right">Load</th>
               <th className="px-3 py-2 text-right">Hard</th>
@@ -236,9 +240,10 @@ export default function HyroxWorkloadTable({ analysis, compact = false }: {
                   </td>
                   <td className="px-3 py-2">
                     <p className="font-black text-slate-900">{row.tag}</p>
-                    <p className="max-w-52 truncate text-xs text-slate-500">{row.name}</p>
+                    <p className="max-w-52 break-words text-xs leading-tight text-slate-500">{row.name}</p>
                   </td>
                   <td className="px-3 py-2 text-right font-bold text-slate-900">{formatWorkloadMinutes(row.netMinutes)}</td>
+                  <td className="px-3 py-2 text-right text-slate-700">{formatWorkloadMinutes(row.breakMinutes)}{row.estimatedBreakMinutes ? <span className="block text-[10px] font-semibold text-slate-400">incl. {formatWorkloadMinutes(row.estimatedBreakMinutes)} est.</span> : null}</td>
                   <td className="px-3 py-2 text-right">{deviationLabel(row, stats.averageNetMinutes)}</td>
                   <td className="px-3 py-2 text-right font-bold text-slate-900">{formatWorkloadScore(row.weightedCentiminutes)}{relativeLabel(row, stats.averageWeightedCentiminutes) ? <span className={cn("block text-[10px] font-semibold", relativeTone(row, stats.averageWeightedCentiminutes))}>{relativeLabel(row, stats.averageWeightedCentiminutes)}</span> : null}</td>
                   <td className="px-3 py-2 text-right">{row.hardAssignments}</td>
@@ -246,7 +251,7 @@ export default function HyroxWorkloadTable({ analysis, compact = false }: {
                   <td className="px-3 py-2 text-right">{row.sameDayRepeats + row.separateDayRepeats}<span className={cn("block text-[10px]", row.sameDayRepeats > 0 ? "font-bold text-red-700" : "font-semibold text-slate-400")}>{row.sameDayRepeats} same-day{row.sameDayRepeats > 0 ? " (prohibited)" : ""} · {row.separateDayRepeats} separated</span></td>
                   <td className="px-3 py-2" title={reasonTitle(row)}>{statusBadge(row)}</td>
                 </tr>
-                {open ? <tr className="border-t border-slate-100"><td colSpan={8} className="px-3 py-3"><Breakdown row={row} /></td></tr> : null}
+                {open ? <tr className="border-t border-slate-100"><td colSpan={10} className="px-3 py-3"><Breakdown row={row} /></td></tr> : null}
                 </Fragment>
               );
             })}

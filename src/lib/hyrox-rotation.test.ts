@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HyroxDayPlan, Photographer } from "@/types";
 import { defaultHyroxTactic, hyroxStationsForType } from "@/lib/hyrox-stations";
+import { expandPatternMovementSlots, patternById } from "@/lib/hyrox-patterns";
 import {
   generateHyroxRotation,
   rotationBasisFingerprint,
@@ -89,6 +90,11 @@ function configFor(photographers: Photographer[], scope: RotationConfig["scope"]
   };
 }
 
+function withJumpers(cfg: RotationConfig, date: string, photographers = ["GG", "HH"]): RotationConfig {
+  cfg.jumpers = [...(cfg.jumpers || []), { date, photographers }];
+  return cfg;
+}
+
 function assigned(result: ReturnType<typeof generateHyroxRotation>, date: string, shift: number, stationIndex: number) {
   return result.cells.find((c) => c.date === date && c.shift === shift && c.stationIndex === stationIndex)?.after || [];
 }
@@ -146,6 +152,7 @@ describe("HYROX deterministic rotation generator", () => {
     const people = roster(8);
     const d1 = day(D1, 2);
     const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }]);
+    withJumpers(cfg, D1);
     cfg.options.avoidSameDayRepeats = false; // caller cannot disable the hard constraint
     const result = generateHyroxRotation(event({ photographers: people, days: [d1] }), cfg);
     expect(result.ok, JSON.stringify(result.problems)).toBe(true);
@@ -181,9 +188,11 @@ describe("HYROX deterministic rotation generator", () => {
   it("handles multiple shifts and reduces unnecessary same-day station repetition", () => {
     const people = roster(8);
     const d1 = day(D1, 2);
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }]);
+    withJumpers(cfg, D1);
     const result = generateHyroxRotation(
       event({ photographers: people, days: [d1] }),
-      configFor(people, [{ date: D1, shifts: [0, 1] }])
+      cfg
     );
     expect(result.ok, JSON.stringify(result.problems)).toBe(true);
     for (const shiftIndex of [0, 1]) {
@@ -199,6 +208,7 @@ describe("HYROX deterministic rotation generator", () => {
   it("honors explicit availability without inventing schedule facts", () => {
     const people = roster(8);
     const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }]);
+    withJumpers(cfg, D1, ["HH"]);
     cfg.photographers.find((p) => p.tag === "AA")!.unavailable = [`${D1}|0`];
     const result = generateHyroxRotation(event({ photographers: people, days: [day(D1, 2)] }), cfg);
     expect(result.ok, JSON.stringify(result.problems)).toBe(true);
@@ -269,6 +279,8 @@ describe("HYROX deterministic rotation generator", () => {
     const people = roster(8);
     const e = event({ photographers: people, days: [day(D1, 2), day(D2, 2)] });
     const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }, { date: D2, shifts: [0, 1] }]);
+    withJumpers(cfg, D1);
+    withJumpers(cfg, D2);
     const a = generateHyroxRotation(e, cfg);
     const b = generateHyroxRotation(e, cfg);
     expect(a.ok).toBe(true);
@@ -290,6 +302,7 @@ describe("HYROX deterministic rotation generator", () => {
     const beforeShift = JSON.parse(JSON.stringify(d1.tactic.shifts[1]));
     const beforeDay2 = JSON.parse(JSON.stringify(d2.tactic));
     const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    withJumpers(cfg, D1);
     const result = generateHyroxRotation(event({ photographers: people, days: [d1, d2], endDate: D2 }), cfg);
     expect(result.ok, JSON.stringify(result.problems)).toBe(true);
     const out1 = result.hyrox.find((d) => d.date === D1)!;
@@ -350,6 +363,7 @@ describe("HYROX rotation operational refinements", () => {
     d.tactic.shifts[0][0].cover = ["JJ"];
     d.tactic.shifts[0][0].note = "keep shift one note";
     const cfg = configFor(people, [{ date: D1, shifts: [0, 1], shiftCount: 2, createShifts: [1] }]);
+    withJumpers(cfg, D1, ["OO", "PP"]);
     cfg.locks = [{ date: D1, shift: 0, stationIndex: 0, photographers: ["AA"] }];
     const result = generateHyroxRotation(event({ photographers: people, days: [d] }), cfg);
     expect(result.ok, JSON.stringify(result.problems)).toBe(true);
@@ -404,6 +418,7 @@ describe("HYROX rotation operational refinements", () => {
       station.slots = 0;
       station.required = false;
     }
+    withJumpers(cfg, D1, ["QQ", "RR"]);
     cfg.stationUnits = [
       { date: D1, shift: 0, stationIndex: 0, slots: 4 },
       { date: D1, shift: 0, stationIndex: 1, slots: 2 },
@@ -486,6 +501,7 @@ describe("SG-19 workload-aware rotation optimization", () => {
     cfg.options.balanceWorkingHours = mode === "workload-aware";
     cfg.options.balanceWeightedWorkload = mode === "workload-aware";
     cfg.options.avoidHardStationSequences = mode === "workload-aware";
+    for (const date of benchDates) withJumpers(cfg, date, ["NN", "OO", "PP"]);
     return { ev, cfg };
   }
 
@@ -640,5 +656,252 @@ describe("SG-19 workload-aware rotation optimization", () => {
     expect(a.cells).toEqual(b.cells);
     expect(a.summary.workloadIntelligence).toEqual(b.summary.workloadIntelligence);
     expect(a.summary.optimization).toEqual(b.summary.optimization);
+  });
+});
+
+describe("SG-21 transition-aware rotation generation regression scenarios", () => {
+  it("populates the existing Switch schedule atomically in the generated day document with grouped rolling-station movement", () => {
+    const people = roster(10);
+    const d = day(D1, 2);
+    d.tactic.switchGroups = [{ id: "manual-old", name: "Outdated manual transition", photographers: ["AA"], stations: ["SkiErg"] }];
+    d.tactic.switchNote = "outdated manual instruction";
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }]);
+    for (const station of cfg.stations) {
+      station.required = station.stationIndex === 0 || station.stationIndex === 1;
+      station.slots = station.required ? 4 : 0;
+    }
+    withJumpers(cfg, D1, ["II", "JJ"]);
+    const result = generateHyroxRotation(event({ photographers: people, days: [d] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(result.summary.soft.sameDayStationRepeats).toBe(0);
+    expect(result.changedDates).toEqual([D1]);
+    const transition = result.summary.transitions?.find((item) => item.date === D1);
+    expect(transition, JSON.stringify(result.summary)).toBeTruthy();
+    expect(transition!.replacesExistingSchedule).toBe(true);
+    expect(transition!.existingGroups).toEqual(d.tactic.switchGroups);
+    expect(transition!.photographersTransitioning).toBe(8);
+    expect(transition!.completeness?.complete, JSON.stringify(transition!.completeness?.issues)).toBe(true);
+    expect(transition!.completeness?.expectedCount).toBe(8);
+    expect(transition!.completeness?.coveredCount).toBe(8);
+    expect(transition!.coverageConflicts).toBe(0);
+    expect(transition!.groups.some((group) => group.separator)).toBe(true);
+    const operationalRows = transition!.groups.filter((group) => !group.separator);
+    expect(operationalRows.length).toBeGreaterThan(0);
+    expect(operationalRows.some((group) => (group.batchMembers || []).some((members) => members.length > 0))).toBe(true);
+    expect(result.hyrox[0].tactic.switchGroups).toEqual(transition!.groups);
+    expect(result.hyrox[0].tactic.switchNote).toBe(transition!.switchNote);
+    expect(result.hyrox[0].tactic.switchNote).toContain("Generated transition guide");
+    expect(result.resultFingerprint).toBe(generateHyroxRotation(event({ photographers: people, days: [d] }), cfg).resultFingerprint);
+  });
+
+
+  it("allows fixed out-of-scope primaries who are not generation-eligible while still using them as transition context", () => {
+    const people = roster(14);
+    const d = day(D1, 2);
+    REQUIRED.forEach((stationIndex, index) => {
+      d.tactic.shifts[1][stationIndex].photographers = [people[index + 8].acronym || ""];
+    });
+    const cfg = configFor(people, [{ date: D1, shifts: [0] }]);
+    for (const photographer of cfg.photographers.slice(8)) photographer.eligible = false;
+    withJumpers(cfg, D1);
+    const result = generateHyroxRotation(event({ photographers: people, days: [d] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(result.hyrox[0].tactic.shifts[1][0].photographers).toEqual([people[8].acronym || ""]);
+    expect(result.summary.transitions?.[0]?.photographersTransitioning).toBe(0);
+  });
+
+  it("does not populate adult Switch rows for HYROX Youngstars", () => {
+    const people = roster(8);
+    const d = day(D1, 2, "HYROX Youngstars");
+    d.tactic.switchGroups = [{ id: "manual-youngstars", name: "Manual reference", photographers: ["AA"], stations: ["SkiErg"] }];
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }]);
+    withJumpers(cfg, D1);
+    const result = generateHyroxRotation(event({ photographers: people, days: [d], type: "HYROX Youngstars" }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    expect(result.summary.transitions || []).toEqual([]);
+    expect(result.hyrox[0].tactic.switchGroups).toEqual(d.tactic.switchGroups);
+  });
+
+  it("refuses automatic Switch replacement on legacy days with unsupported later shift boundaries", () => {
+    const people = roster(8);
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }]);
+    withJumpers(cfg, D1);
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1, 3)] }), cfg);
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.code === "transition-unsupported-shift-count")).toBe(true);
+    expect(result.hyrox).toEqual([]);
+  });
+
+  it("explains when a mandatory closed movement cannot be covered by the confirmed jumper pool", () => {
+    const people = roster(6);
+    const cfg = configFor(people, [{ date: D1, shifts: [0, 1] }]);
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1, 2)] }), cfg);
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.code === "transition-no-jumper-available")).toBe(true);
+    expect(result.hyrox).toEqual([]);
+  });
+});
+
+function standardPerson(index: number): Photographer {
+  return person(`P${String(index).padStart(2, "0")}`);
+}
+
+function standardProfileConfig(photographers: Photographer[], input: {
+  dates: string[];
+  jumpersPerDay: number;
+  ski?: number;
+  push?: number;
+  pull?: number;
+  burpees?: number;
+  shift1SkiOverride?: number;
+  mode?: "auto" | "consistent" | "selected" | "flexible";
+  patternId?: string;
+}): RotationConfig {
+  const ski = input.ski ?? 2;
+  const push = input.push ?? 3;
+  const pull = input.pull ?? 3;
+  const burpees = input.burpees ?? 0;
+  const slots = new Map<number, number>([
+    [0, ski], [1, push], [2, pull], [3, burpees], [4, 2], [6, 2], [7, 2], [8, 1], [9, 2],
+  ]);
+  const cfg = configFor(photographers, input.dates.map((date) => ({ date, shifts: [0, 1] })), {
+    stations: SHOOTING.map((stationIndex) => ({
+      stationIndex,
+      required: true,
+      slots: slots.get(stationIndex) || 0,
+    })),
+    jumpers: input.dates.map((date) => ({
+      date,
+      photographers: photographers.slice(-input.jumpersPerDay).map(tag),
+    })),
+    transitionPattern: { mode: input.mode || "auto", patternId: input.patternId },
+  });
+  if (input.shift1SkiOverride !== undefined) {
+    cfg.stationUnits = input.dates.map((date) => ({ date, shift: 1, stationIndex: 0, slots: input.shift1SkiOverride! }));
+  }
+  return cfg;
+}
+
+describe("SG-21 adaptive pattern-constrained rotation scenarios", () => {
+  it("assigns a compatible 17-primary/3-jumper standard profile into exact movement slots", () => {
+    const people = Array.from({ length: 20 }, (_, index) => standardPerson(index + 1));
+    const cfg = standardProfileConfig(people, { dates: [D1], jumpersPerDay: 3 });
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1, 2)] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    const transition = result.summary.transitions?.[0];
+    expect(transition?.pattern?.status).toBe("selected");
+    expect(transition?.pattern?.staffingProfile).toContain("2,3,3,0");
+    expect(transition?.pattern?.enforcedMovementSlots).toBe(true);
+    expect(transition?.pattern?.exchangeGroups).toBeLessThanOrEqual(5);
+    expect(transition?.pattern?.maxStationsPerGroup).toBeLessThanOrEqual(3);
+    expect(transition?.photographersTransitioning).toBe(17);
+    expect(transition?.initialJumperUtilization).toBe(3);
+    expect(transition?.coverageConflicts).toBe(0);
+    expect(result.summary.soft.sameDayStationRepeats).toBe(0);
+  });
+
+  it("discloses a locked assignment incompatible with the explicitly selected reference pattern and uses the validated flexible fallback", () => {
+    const people = Array.from({ length: 21 }, (_, index) => standardPerson(index + 1));
+    const cfg = standardProfileConfig(people, {
+      dates: [D1],
+      jumpersPerDay: 4,
+      mode: "selected",
+      patternId: "ref-2,3,3,0-4",
+    });
+    cfg.locks = [
+      // Exact two-person locks preserve the standard staffing counts while
+      // making the reference pattern impossible: the only Hero Wall inbound
+      // movement in ref-2,3,3,0-4 is from Sandbag, but these two people are
+      // fixed at SkiErg in Shift 1 and Hero Wall in Shift 2.
+      { date: D1, shift: 0, stationIndex: 0, photographers: ["P03", "P04"] },
+      { date: D1, shift: 1, stationIndex: 9, photographers: ["P03", "P04"] },
+    ];
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1, 2)] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    const transition = result.summary.transitions?.[0];
+    expect(assigned(result, D1, 0, 0)).toEqual(["P03", "P04"]);
+    expect(assigned(result, D1, 1, 9)).toEqual(["P03", "P04"]);
+    expect(transition?.pattern?.status).toBe("fallback");
+    expect(transition?.pattern?.fallbackReason).toContain("movement-slot");
+    expect(transition?.coverageConflicts).toBe(0);
+  });
+
+
+  it("handles a qualification-incompatible leading pattern through a compatible alternative or disclosed flexible fallback", () => {
+    const people = Array.from({ length: 20 }, (_, index) => standardPerson(index + 1));
+    const cfg = standardProfileConfig(people, { dates: [D1], jumpersPerDay: 3 });
+    // P01 is not a jumper in this exact 17+3 fixture and therefore must hold a
+    // primary in both shifts. Restricting them to SkiErg/Sled Push makes the
+    // leading reference movement slots impossible while leaving a flexible
+    // two-shift assignment feasible.
+    cfg.photographers[0].allowedStations = [0, 1];
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1, 2)] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    const transition = result.summary.transitions?.[0];
+    if (transition?.pattern?.status === "selected") {
+      const selected = patternById(transition.pattern.patternId || "");
+      expect(selected).toBeTruthy();
+      const originSki = assigned(result, D1, 0, 0).includes("P01");
+      const destinationPush = assigned(result, D1, 1, 1).includes("P01");
+      const originPush = assigned(result, D1, 0, 1).includes("P01");
+      const destinationSki = assigned(result, D1, 1, 0).includes("P01");
+      expect((originSki && destinationPush) || (originPush && destinationSki)).toBe(true);
+      const slots = expandPatternMovementSlots(selected!);
+      expect(slots.some((slot) => (slot.from === "S" && slot.to === "P") || (slot.from === "P" && slot.to === "S"))).toBe(true);
+    } else {
+      expect(transition?.pattern?.status).toBe("fallback");
+      expect(transition?.pattern?.fallbackReason).toContain("movement-slot");
+    }
+  });
+
+  it("keeps overlapping break evidence visible when an all-ready reference pattern is not directly valid", () => {
+    const people = Array.from({ length: 20 }, (_, index) => standardPerson(index + 1));
+    const d = day(D1, 2);
+    d.tactic.shifts[0][2].breaks = [{ start: "09:45", end: "10:15" }];
+    const cfg = standardProfileConfig(people, { dates: [D1], jumpersPerDay: 3 });
+    cfg.workload = { timing: { handoverTime: "10:00" } };
+    const result = generateHyroxRotation(event({ photographers: people, days: [d] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    const transition = result.summary.transitions?.[0];
+    expect(transition?.assumptions.some((assumption) => assumption.includes("Sled Pull") && assumption.includes("estimated on break 1"))).toBe(true);
+    expect(
+      (transition?.warnings || []).some((warning) => warning.includes("Selected exchange pattern"))
+        || (transition?.coverageConflicts || 0) > 0
+    ).toBe(true);
+  });
+
+  it("uses disclosed open-path flexible optimization when Shift 1 and Shift 2 staffing differ", () => {
+    const people = Array.from({ length: 21 }, (_, index) => standardPerson(index + 1));
+    const cfg = standardProfileConfig(people, { dates: [D1], jumpersPerDay: 3, shift1SkiOverride: 3 });
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1, 2)] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    const transition = result.summary.transitions?.[0];
+    expect(transition?.pattern?.status).toBe("unavailable");
+    expect(transition?.pattern?.fallbackReason).toContain("differ");
+    expect(transition?.openPaths).toBeGreaterThan(0);
+    expect(transition?.warnings.some((warning) => warning.includes("Unequal shift staffing"))).toBe(true);
+  });
+
+  it("falls back explicitly when fewer than three confirmed jumpers are available", () => {
+    const people = Array.from({ length: 19 }, (_, index) => standardPerson(index + 1));
+    const cfg = standardProfileConfig(people, { dates: [D1], jumpersPerDay: 2 });
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1, 2)] }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    const transition = result.summary.transitions?.[0];
+    expect(transition?.pattern?.status).toBe("unavailable");
+    expect(transition?.pattern?.fallbackReason).toContain("not the supported 3 or 4");
+  });
+
+  it("can retain one consistent reference pattern across compatible multi-day scopes while varying people for fairness", () => {
+    const people = Array.from({ length: 20 }, (_, index) => standardPerson(index + 1));
+    const cfg = standardProfileConfig(people, { dates: [D1, D2], jumpersPerDay: 3, mode: "consistent" });
+    const result = generateHyroxRotation(event({ photographers: people, days: [day(D1, 2), day(D2, 2)], date: D1, endDate: D2 }), cfg);
+    expect(result.ok, JSON.stringify(result.problems)).toBe(true);
+    const transitions = result.summary.transitions || [];
+    expect(transitions).toHaveLength(2);
+    expect(transitions.every((transition) => transition.pattern?.status === "selected")).toBe(true);
+    expect(new Set(transitions.map((transition) => transition.pattern?.patternId)).size).toBe(1);
+    expect(result.summary.fairness?.generated).toBeTruthy();
+    expect(result.summary.soft.consecutiveDayStationRepeats).toBe(0);
   });
 });

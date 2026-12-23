@@ -88,8 +88,9 @@ export type RotationApplyOutcome =
 
 /** Re-read, revalidate and regenerate immediately before writing. A preview is
     never trusted as write input: the deterministic solver must reproduce the
-    same result from unchanged authoritative facts, then all selected day scopes
-    are committed in one SG-02 strict-CAS protected write with generation checkpoints. */
+    same result from unchanged authoritative facts, including independent per-day
+    transition-completeness validation, then all selected day scopes are committed
+    in one SG-02 strict-CAS protected write with generation checkpoints. */
 export async function applyHyroxRotationInDb(input: {
   eventId: string;
   user: RotationUser;

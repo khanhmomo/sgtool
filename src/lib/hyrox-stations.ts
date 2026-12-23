@@ -88,5 +88,17 @@ export function normalizeHyroxTactic(tactic: HyroxTactic, stations: string[] = H
     }
     return rows;
   });
-  return { ...tactic, shifts, breaks: normBreakTables(tactic.breaks).slice(0, shifts.length) };
+  const switchGroups = (tactic.switchGroups || []).map((group) => ({
+    ...group,
+    stations: Array.isArray(group.stations)
+      ? group.stations.map((station) => typeof station === "string" && station.trim() ? normalizeHyroxStation(station) : "")
+      : undefined,
+    batchMembers: Array.isArray(group.batchMembers)
+      ? group.batchMembers.map((members) => (Array.isArray(members) ? members.map((member) => String(member || "").trim()).filter(Boolean) : []))
+      : undefined,
+    terminalStation: typeof group.terminalStation === "string" && group.terminalStation.trim() ? normalizeHyroxStation(group.terminalStation) : undefined,
+    startJumper: typeof group.startJumper === "string" && group.startJumper.trim() ? group.startJumper.trim() : undefined,
+    releaseJumper: typeof group.releaseJumper === "string" && group.releaseJumper.trim() ? group.releaseJumper.trim() : undefined,
+  }));
+  return { ...tactic, shifts, switchGroups, breaks: normBreakTables(tactic.breaks).slice(0, shifts.length) };
 }

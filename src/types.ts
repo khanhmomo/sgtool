@@ -222,8 +222,22 @@ export interface HyroxStationPlan {
 export interface HyroxSwitchGroup {
   id: string;
   name: string; // group label (or separator label when separator=true)
-  photographers: string[]; // ordered — 1st moves to 2nd's station, etc.
-  stations?: string[]; // stations[i] = station photographers[i] is currently at
+  photographers: string[]; // ordered movers — 1st moves to 2nd's station, etc.; closed rows reserve the final entry for the jumper coverage endpoint
+  stations?: string[]; // mover positions: stations[i] = photographers[i]'s current Shift 1 station;
+                       // reserved final jumper endpoints instead use the temporary coverage/release station
+  /** Optional index-aligned additional simultaneous movers. photographers[i]
+      remains the backward-compatible first person; batchMembers[i] contains
+      only the other people moving in the same batch, never concatenated names. */
+  batchMembers?: string[][];
+  /** Open-handover destination for the final entry when unequal shift staffing
+      means the chain does not close back to its first station. */
+  terminalStation?: string;
+  /** Optional structured jumper endpoints for generated segmented handovers.
+      The release jumper is also the final ordered endpoint in photographer rows;
+      the explicit fields keep initiating/releasing identity readable without
+      parsing label text. */
+  startJumper?: string;
+  releaseJumper?: string;
   separator?: boolean; // named divider row between groups (e.g. "Round 2") — no photographers
 }
 

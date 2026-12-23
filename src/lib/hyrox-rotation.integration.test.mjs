@@ -39,6 +39,7 @@ let previewHyroxRotationInDb;
 let applyHyroxRotationInDb;
 let restoreTacticRevision;
 let connectDB;
+let validateHyroxSwitchCompleteness;
 
 const REQUIRED = [0, 1, 2, 4, 6, 7];
 const SHOOTING = [0, 1, 2, 3, 4, 6, 7, 8, 9];
@@ -95,6 +96,7 @@ suite("SG-10 HYROX rotation preview/apply (isolated MongoDB)", () => {
     ({ previewHyroxRotationInDb, applyHyroxRotationInDb } = await import("./hyrox-rotation-db"));
     ({ restoreTacticRevision } = await import("./tactic-history"));
     ({ connectDB } = await import("./db"));
+    ({ validateHyroxSwitchCompleteness } = await import("./hyrox-transition"));
     await connectDB();
     await mongoose.connection.db.dropDatabase();
   }, 20000);
@@ -138,6 +140,10 @@ suite("SG-10 HYROX rotation preview/apply (isolated MongoDB)", () => {
     const id = String(ev._id);
     const scope = [{ date: D1, shifts: [0, 1] }, { date: D2, shifts: [0] }];
     const cfg = configFor(scope);
+    cfg.jumpers = [
+      { date: D1, photographers: ["GG", "HH"] },
+      { date: D2, photographers: ["GG", "HH"] },
+    ];
     cfg.locks = [{ date: D1, shift: 0, stationIndex: 1, photographers: ["AA"] }];
     const beforeJson = JSON.stringify((await Event.findById(id).lean()).hyrox);
 
@@ -174,7 +180,21 @@ suite("SG-10 HYROX rotation preview/apply (isolated MongoDB)", () => {
     assert(day1.tactic.shifts[0][8].ls[0] === "LS1", "LS role changed");
     assert(day1.tactic.shifts[0][4].cover[0] === "JJ", "jumper cover changed");
     assert(day1.tactic.shifts[0][4].breaks[0].start === "10:00", "break windows changed");
-    assert(day1.tactic.switchGroups.length === 1, "switch groups changed");
+    assert(day1.tactic.switchGroups.length > 1, "generated transition plan did not populate the existing switch schedule");
+    assert(day1.tactic.switchGroups.some((g) => g.separator), "generated switch schedule is missing parallel/follow-up separators");
+    assert(day1.tactic.switchGroups.some((g) => !g.separator && (/Jumper (GG|HH)/.test(g.name) || ["GG", "HH"].includes(g.startJumper))), "generated switch schedule does not name an available jumper");
+    assert(typeof day1.tactic.switchNote === "string" && day1.tactic.switchNote.includes("Generated transition guide"), "generated switch instructions missing");
+    const completeness = validateHyroxSwitchCompleteness({
+      date: D1,
+      stations,
+      shootingIndexes: SHOOTING,
+      shift1: day1.tactic.shifts[0],
+      shift2: day1.tactic.shifts[1],
+      jumpers: day1.jumpers || [],
+      switchGroups: day1.tactic.switchGroups,
+    });
+    assert(completeness.complete, `server-applied switch schedule failed independent completeness validation: ${JSON.stringify(completeness.issues)}`);
+    assert(completeness.coveredCount === completeness.expectedCount, "server-applied completeness count mismatch");
     assert(day1.tactic.shifts[0][1].photographers.join(",") === "AA", `server apply did not preserve the exact locked assignment: ${day1.tactic.shifts[0][1].photographers}`);
     assert(outside && outside.tactic.shifts[0].every((s) => s.photographers.length === 0), "out-of-range saved day was not preserved");
     for (const shift of [0, 1]) {
@@ -221,6 +241,7 @@ suite("SG-10 HYROX rotation preview/apply (isolated MongoDB)", () => {
     const restored1 = dto.hyrox.find((d) => d.date === D1);
     assert(restored1.tactic.shifts[0].every((s, i) => i === 5 ? s.photographers.join(",") === "EXT1" : s.photographers.length === 0), `pre-generation day was not restored: ${JSON.stringify({ preApply, now: restored1.tactic.shifts.map((sh) => sh.map((s) => s.photographers)) })}`);
     assert(restored1.published === true, "restore changed publication state");
+    assert(restored1.tactic.switchGroups.length === 1 && restored1.tactic.switchGroups[0].id === "sg1", "restore did not recover the pre-generation manual switch schedule");
 
     // A preview becomes stale after either a scoped tactic edit or roster change;
     // applying it must not overwrite the concurrent fact.
@@ -304,7 +325,7 @@ suite("SG-10 HYROX rotation preview/apply (isolated MongoDB)", () => {
     cfg.stationUnits.push({ date: D2, shift: 1, stationIndex: 9, slots: 2 });
     cfg.jumpers = [
       { date: D1, photographers: ["P01", "P02"] },
-      { date: D2, photographers: [] },
+      { date: D2, photographers: ["P02", "P03"] },
     ];
     const before = JSON.stringify((await Event.findById(id).lean()).hyrox);
     const preview = await previewHyroxRotationInDb(id, owner, cfg);
@@ -343,7 +364,10 @@ suite("SG-10 HYROX rotation preview/apply (isolated MongoDB)", () => {
     const out1 = dto.hyrox.find((d) => d.date === D1);
     const out2 = dto.hyrox.find((d) => d.date === D2);
     assert(out1.jumpers.join(",") === "P01,P02", "confirmed jumper pool was not persisted");
-    assert(!out2.jumpers || out2.jumpers.length === 0, "empty day-specific jumper pool did not remain empty");
+    assert(out2.jumpers.join(",") === "P02,P03", "day-specific jumper pool for the second day was not persisted");
+    for (const day of [out1, out2]) {
+      assert(day.tactic.switchGroups.some((g) => !g.separator), `${day.date} did not persist its generated switch schedule`);
+    }
     assert(out1.tactic.shifts[0][8].ls[0] === "P01", "jumper's existing LS assignment was not preserved");
     assert(out1.tactic.shifts[0][4].cover[0] === "P03", "manual cover assignment was not preserved");
     const unpublishedPublicDto = serializePublicEvent(await Event.findById(id));

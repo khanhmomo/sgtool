@@ -89,6 +89,10 @@ const configSchema = z.object({
     preferEquipmentFit: z.boolean(),
     preserveExisting: z.boolean(),
   }),
+  transitionPattern: z.object({
+    mode: z.enum(["auto", "consistent", "selected", "flexible"]).optional(),
+    patternId: z.string().trim().min(1).max(120).optional(),
+  }).optional(),
   workload: workloadConfig.optional(),
 });
 

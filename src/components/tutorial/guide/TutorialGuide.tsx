@@ -500,14 +500,14 @@ export default function TutorialGuide() {
             </div>
           </div>
           <Note title="Jumpers and existing primary assignments">
-            Adding a jumper never silently removes their existing primary station assignments. If one exists, the pool shows the affected station and shift as a <b>primary conflict</b> — resolve it explicitly or keep it. The Rotation Generator excludes the day&apos;s jumpers only from generated primary stations, prepopulates from the same day-scoped pool, and writes modified selections back on Apply.
+            Adding a jumper never silently removes their existing primary station assignments. If one exists, the pool shows the affected station and shift as a <b>primary conflict</b> — resolve it explicitly or keep it. The Rotation Generator excludes the day&apos;s jumpers only from generated primary stations, prepopulates from the same day-scoped pool, and writes modified selections back on Apply. On two-shift days those confirmed jumpers are also the only people the generator may use for temporary switch coverage; it never invents additional jumpers.
           </Note>
           <div className="grid gap-5 xl:grid-cols-2">
             <DocImage shot="hyrox-breaks" caption="The break matrix handles the self-managed first stations; later station breaks remain in the tactic cells." />
-            <DocImage shot="hyrox-switch" caption="The switch schedule communicates planned group movement. It is reference structure, not automatic validation of physical movement." />
+            <DocImage shot="hyrox-switch" caption="The switch schedule communicates planned group movement, including simultaneous batch members and open-end labels when generation creates them. Manual edits stay possible; mismatch warnings are advisory rather than a lock." />
           </div>
           <Note title="Youngstars and analysis">
-            HYROX Youngstars uses kid-station names and hides adult-only structures. HYROX events also keep the existing Analysis tab for workload and coverage review; it complements, but does not replace, the editable tactic. Analysis uses the same workload engine as the Rotation Generator, so manually edited tactics show net hours, breaks, difficulty-weighted score, hard-station exposure, repeats and incomplete-data reasons without requiring generation.
+            HYROX Youngstars uses kid-station names and hides adult-only structures, so automatic Switch generation is not used there. HYROX events also keep the existing Analysis tab for workload and coverage review; it complements, but does not replace, the editable tactic. Analysis uses the same workload engine as the Rotation Generator, so manually edited tactics show net hours, breaks, difficulty-weighted score, hard-station exposure, repeats and incomplete-data reasons without requiring generation.
           </Note>
         </Section>
 
@@ -524,6 +524,7 @@ export default function TutorialGuide() {
             "<b>Days & shifts</b> — include existing or missing shift scopes; missing rows are created only on Apply, never during preview.",
             "<b>Primary station coverage</b> — exact hard constraints globally or per day/shift cell.",
             "<b>Daily jumper pool</b> — prepopulated from the editor&apos;s saved day pools and synchronized back on Apply; confirmed jumpers cannot receive generated primary-station assignments on their designated day.",
+            "<b>Transition pattern strategy</b> — automatic, consistent, manually selected or flexible. Standard equal-staffing days use two-to-three-station exchange patterns; incompatible locks, breaks, qualifications or unequal staffing are disclosed rather than silently lowering coverage.",
             "<b>Generate preview / Apply rotation</b> — preview first; apply remains a separate explicit write.",
           ]} />
           <div className="grid gap-5 xl:grid-cols-2">
@@ -559,13 +560,16 @@ export default function TutorialGuide() {
                   Eligibility, unavailability, station restrictions, exact coverage and locked generated cells are constraints. Preferences such as net-time balancing, weighted workload, difficult-station sequences or equipment fit influence the proposal but do not override hard coverage.
                 </Step>
                 <Step n={2} title="Inspect the preview">
-                  Blue cells are proposed changes. Check required/eligible counts, conflicts, repeat metrics and workload spread. Impossible exact constraints produce explanations rather than a silently partial plan.
+                  Blue cells are proposed changes. Check required/eligible counts, conflicts, repeat metrics, workload spread and the generated Switch schedule preview. Impossible exact constraints produce explanations rather than a silently partial plan.
                 </Step>
-                <Step n={3} title="Pin exact generated cells if needed">
+                <Step n={3} title="Review the shift handover">
+                  On two-shift days, first check the prominent transition-coverage indicator for every date (for example 17/17 photographers — Complete). Then compare the detected staffing profile and selected exchange pattern, initial jumper utilization such as 4/4, peak concurrent jumpers, dependency stages, longest chain, exchange-group count, maximum stations per group, batch-two movement, follow-up groups, the reasons for any initially idle jumper, initiating/releasing jumper endpoints, open-end labels and long-chain warnings. A station under a moving photographer is their current Shift 1 station; the destination is the station shown in the next ordered position, while a blue cover endpoint labels temporary jumper coverage/release rather than a primary assignment. Read the shared instruction once at the top; technical dependency, simulation and coverage assumptions stay in each day&apos;s expandable details. Handover stages are dependency order, not measured minutes. Read any pattern fallback or alternative-selection note before Apply. If the day already has a manual Switch schedule, the review shows exactly what will be replaced.
+                </Step>
+                <Step n={4} title="Pin exact generated cells if needed">
                   Locks preserve chosen generated assignments when you regenerate the rest.
                 </Step>
-                <Step n={4} title="Apply only when satisfied">
-                  Apply validates the current server scope and preserves LS arrays, cover, breaks, switch groups, notes and publication flags. It does not publish anything automatically.
+                <Step n={5} title="Apply only when satisfied">
+                  Apply validates the current server scope, independently repeats transition-completeness validation, and writes assignments plus the reviewed Switch schedule together. It preserves LS arrays, cover, breaks, unrelated notes and publication flags, and does not publish anything automatically. The generated switch rows remain editable afterwards.
                 </Step>
               </Steps>
             </StepGrid>

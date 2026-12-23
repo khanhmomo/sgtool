@@ -236,7 +236,14 @@ function compareHyrox(out: TacticDiffEntry[], before: unknown, after: unknown) {
     }
     if (text(bg.name) !== text(ag.name)) out.push(entry("changed", "Switch schedule", label, "Group name", text(bg.name), text(ag.name)));
     compareNameArray(out, "Switch schedule", label, "Rotation order", bg.photographers, ag.photographers, true);
+    const batchText = (group: AnyObj): string[] => (Array.isArray(group.batchMembers) ? group.batchMembers : []).map((members, index) =>
+      Array.isArray(members) && members.length ? `${index + 1}: ${members.map((member) => text(member)).filter(Boolean).join(" + ")}` : ""
+    ).filter(Boolean);
+    compareNameArray(out, "Switch schedule", label, "Simultaneous batches", batchText(bg), batchText(ag), true);
     compareNameArray(out, "Switch schedule", label, "Stations", bg.stations, ag.stations, true);
+    if (text(bg.terminalStation) !== text(ag.terminalStation)) out.push(entry("changed", "Switch schedule", label, "Open terminal station", text(bg.terminalStation), text(ag.terminalStation)));
+    if (text(bg.startJumper) !== text(ag.startJumper)) out.push(entry("changed", "Switch schedule", label, "Starting jumper", text(bg.startJumper), text(ag.startJumper)));
+    if (text(bg.releaseJumper) !== text(ag.releaseJumper)) out.push(entry("changed", "Switch schedule", label, "Released jumper", text(bg.releaseJumper), text(ag.releaseJumper)));
   }
   for (const [id, ag] of aGroups) {
     if (!bGroups.has(id)) out.push(entry("added", "Switch schedule", text(ag.name) || "Switch group", "Group", "", listText(ag.photographers, true)));

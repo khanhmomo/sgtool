@@ -17,6 +17,7 @@ import type {
 } from "@/types";
 import { normBreakTables } from "@/lib/hyrox-breaks";
 import { HYROX_STATIONS, hyroxStationIndex, hyroxStationsForType, normalizeHyroxStation } from "@/lib/hyrox-stations";
+import { switchPositionMembers } from "@/lib/hyrox-switch";
 
 export const HYROX_STATION_KEYS = [
   "skiErg",
@@ -962,9 +963,11 @@ export function calculateHyroxWorkload(
     const switchTags = new Set<string>();
     for (const group of day.tactic?.switchGroups || []) {
       if (group.separator) continue;
-      for (const tag of group.photographers || []) {
-        const cleaned = cleanTag(tag);
-        if (rosterTags.has(cleaned)) switchTags.add(cleaned);
+      for (let index = 0; index < (group.photographers || []).length; index++) {
+        for (const tag of switchPositionMembers(group, index)) {
+          const cleaned = cleanTag(tag);
+          if (rosterTags.has(cleaned)) switchTags.add(cleaned);
+        }
       }
     }
     if (switchTags.size) switchTagsByDate.set(day.date, switchTags);

@@ -1,6 +1,7 @@
 import { Document, Page, Text, View, StyleSheet, Link } from "@react-pdf/renderer";
 import { Children, Fragment, cloneElement, isValidElement } from "react";
 import type { EventDTO, HyroxDayPlan, TacticDay, TacticRow } from "@/types";
+import { switchJumperEndpointLabel, switchPositionMembers } from "@/lib/hyrox-switch";
 
 const C = {
   ink: "#0f172a",
@@ -221,9 +222,14 @@ export function TacticPdf({ event, onlyDate, dayNum }: { event: EventDTO; onlyDa
                 <View>
                   <Text style={s.sectionLabel}>Switch — move to new station · new card</Text>
                   <View style={s.table}>
+                    {(() => {
+                      const switchPositions = Math.max(8, ...d.tactic.switchGroups.map((g) => g.photographers?.length || 0));
+                      const switchColWidth = `${100 / switchPositions}%`;
+                      return (
+                        <>
                     <View style={s.thRow}>
-                      {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-                        <Col key={n} w="12.5%" head last={n === 8}><Text>{n === 1 ? "1st" : `> ${n}`}</Text></Col>
+                      {Array.from({ length: switchPositions }, (_, index) => index + 1).map((n) => (
+                        <Col key={n} w={switchColWidth} head last={n === switchPositions}><Text>{n === 1 ? "1st" : `> ${n}`}</Text></Col>
                       ))}
                     </View>
                     {d.tactic.switchGroups.map((g, gi) => {
@@ -234,18 +240,25 @@ export function TacticPdf({ event, onlyDate, dayNum }: { event: EventDTO; onlyDa
                           </View>
                         );
                       }
-                      const people = g.photographers.slice(0, 8); // no compaction — indexes must stay aligned with g.stations
+                      const people = g.photographers.slice(0, switchPositions); // no compaction — indexes must stay aligned with g.stations
                       return (
                         <View key={g.id} wrap={false} style={[s.tr, gi === d.tactic.switchGroups.length - 1 ? { borderBottomWidth: 0 } : {}]}>
-                          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
-                            <Col key={i} w="12.5%" last={i === 7}>
-                              <Text style={s.dim}>{people[i] ? (i === 0 ? people[i] : `> ${people[i]}`) : ""}</Text>
+                          {Array.from({ length: switchPositions }, (_, i) => (
+                            <Col key={i} w={switchColWidth} last={i === switchPositions - 1}>
+                              {i === 0 && switchJumperEndpointLabel(g) ? <Text style={[s.tiny, { fontSize: 6.5, color: C.blue, textTransform: "uppercase" }]}>{switchJumperEndpointLabel(g, true)}</Text> : null}
+                              {people[i] ? switchPositionMembers(g, i).map((member, memberIndex) => (
+                                <Text key={`${member}-${memberIndex}`} style={s.dim}>{memberIndex ? `+ ${member}` : i === 0 ? member : `> ${member}`}</Text>
+                              )) : null}
                               {g.stations?.[i] && people[i] ? <Text style={[s.tiny, { fontSize: 6.5, textTransform: "uppercase" }]}>{g.stations[i]}</Text> : null}
+                              {g.terminalStation && i === people.length - 1 && people[i] ? <Text style={[s.tiny, { fontSize: 6.5, color: C.blue, textTransform: "uppercase" }]}>ends: {g.terminalStation}</Text> : null}
                             </Col>
                           ))}
                         </View>
                       );
                     })}
+                        </>
+                      );
+                    })()}
                   </View>
                   {d.tactic.switchNote ? <Text style={s.tiny}>{plain(d.tactic.switchNote)}</Text> : null}
                 </View>

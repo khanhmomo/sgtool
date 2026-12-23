@@ -7,6 +7,7 @@ import { cn, fmtDate, uid, dateRangeYmd } from "@/lib/utils";
 import { BREAK_TPL_CATEGORY, breakTemplateSummary, normBreakTables, parseBreakTemplate } from "@/lib/hyrox-breaks";
 import { isExternalHyroxStation as isExternal } from "@/lib/hyrox-analysis";
 import { normalizeJumperPool } from "@/lib/hyrox-jumpers";
+import { alignedBatchMembers, autoPopulateHyroxSwitchStationLabels, hyroxPrimaryStationPeople, hyroxSwitchScheduleWarnings, switchJumperEndpointLabel, switchPositionMembers } from "@/lib/hyrox-switch";
 import {
   blankHyroxStation as blankStation,
   defaultHyroxTactic as defaultTactic,
@@ -693,9 +694,17 @@ export function HyroxPublicView({ hyrox, team, callTime, dayNote }: { hyrox: Hyr
                       <td key={`p${i}`} className="px-3 py-2 font-bold whitespace-nowrap">
                         {g.photographers[i] ? (
                           <>
-                            {g.photographers[i]}
+                            {i === 0 && switchJumperEndpointLabel(g) && (
+                              <span className="mb-0.5 block rounded bg-blue-50 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-blue-800">{switchJumperEndpointLabel(g, true)}</span>
+                            )}
+                            {switchPositionMembers(g, i).map((member, memberIndex) => (
+                              <span key={`${member}-${memberIndex}`} className={memberIndex ? "block text-[10px] font-bold" : undefined}>{memberIndex ? "+ " : ""}{member}</span>
+                            ))}
                             {g.stations?.[i] && (
                               <span className="block text-[9px] font-semibold uppercase tracking-wide text-slate-500">{g.stations[i]}</span>
+                            )}
+                            {g.terminalStation && i === g.photographers.length - 1 && (
+                              <span className="block text-[9px] font-bold uppercase tracking-wide text-blue-700">ends → {g.terminalStation}</span>
                             )}
                           </>
                         ) : null}
@@ -1300,6 +1309,27 @@ export default function HyroxTactic({ event, patch, setEvent, saving, writeClien
   };
 
   const maxP = Math.max(1, ...tactic.switchGroups.map((g) => g.photographers.length));
+  const jumperTags = new Set((day?.jumpers || []).map((tag) => String(tag || "").trim()).filter(Boolean));
+  const shift1PrimaryStations = hyroxPrimaryStationPeople(tactic.shifts[0]);
+
+  /** Fill blank Switch station labels from Shift 1 and refresh them when the
+      occupying photographer changes. Subsequent manual station edits remain
+      possible and are surfaced through the advisory warnings. */
+  const autoPopulatedSwitchStations = (
+    group: HyroxSwitchGroup,
+    photographers: string[],
+    currentStations: string[] | undefined,
+    changedIndex = -1,
+    previousTag = "",
+  ): string[] => autoPopulateHyroxSwitchStationLabels({
+    group,
+    photographers,
+    currentStations,
+    shift1Stations: shift1PrimaryStations,
+    jumperTags,
+    changedIndex,
+    previousTag,
+  });
 
   // Pool status: assigned to a station → green, covering → blue, free → grey
   // Green = shooting a station. LS-crew spots (external stations + ls arrays) don't
@@ -1822,41 +1852,130 @@ export default function HyroxTactic({ event, patch, setEvent, saving, writeClien
                 <tr key={g.id}>
                   <td className="px-4 py-1.5">
                     <Input value={g.name} onChange={(e) => updateGroup(g.id, { name: e.target.value })} />
+                    <details className="mt-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-1">
+                      <summary className="cursor-pointer text-[10px] font-bold uppercase tracking-wide text-slate-500">Jumper endpoints</summary>
+                      <div className="mt-1 space-y-1">
+                        <Input
+                          value={g.startJumper || ""}
+                          aria-label="Starting jumper"
+                          placeholder="start jumper"
+                          title="Optional jumper who provides initial temporary coverage"
+                          onChange={(e) => updateGroup(g.id, { startJumper: e.target.value.trim() || undefined })}
+                          className="px-1.5 py-1 text-[10px]"
+                        />
+                        <Input
+                          value={g.releaseJumper || ""}
+                          aria-label="Released jumper"
+                          placeholder="released jumper"
+                          title="Optional jumper released by the final arrival; normally the final ordered endpoint"
+                          onChange={(e) => updateGroup(g.id, { releaseJumper: e.target.value.trim() || undefined })}
+                          className="px-1.5 py-1 text-[10px]"
+                        />
+                      </div>
+                    </details>
+                    {switchJumperEndpointLabel(g) && <p className="mt-1 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold leading-snug text-blue-800">{switchJumperEndpointLabel(g, true)}</p>}
                   </td>
                   {Array.from({ length: maxP }).map((_, i) => (
                     <td key={i} className="px-2 py-1.5">
                       <Input
+                        key={`${g.id}-primary-${i}-${g.photographers[i] || ""}`}
                         defaultValue={g.photographers[i] || ""}
                         onBlur={(e) => {
+                          const previousTag = String(g.photographers[i] || "").trim();
                           const photographers = [...g.photographers];
                           photographers[i] = e.target.value.trim();
                           // keep array dense but allow trailing blanks
                           while (photographers.length > 1 && !photographers[photographers.length - 1]) photographers.pop();
-                          const stations = (g.stations || []).slice(0, photographers.length);
-                          updateGroup(g.id, { photographers: photographers.length ? photographers : [""], stations });
+                          const nextPhotographers = photographers.length ? photographers : [""];
+                          const stations = autoPopulatedSwitchStations(g, nextPhotographers, (g.stations || []).slice(0, nextPhotographers.length), i, previousTag);
+                          const batchMembers = alignedBatchMembers(g).slice(0, nextPhotographers.length);
+                          updateGroup(g.id, { photographers: nextPhotographers, stations, batchMembers });
                         }}
                       />
+                      {(g.batchMembers?.[i] || []).map((member, batchIndex) => (
+                        <div key={`${g.id}-${i}-batch-${batchIndex}`} className="mt-1 flex items-center gap-1">
+                          <span className="text-[10px] font-bold text-slate-400">+</span>
+                          <Input
+                            key={`${g.id}-batch-${i}-${batchIndex}-${member}`}
+                            defaultValue={member}
+                            aria-label={`Additional simultaneous photographer ${batchIndex + 1} at position ${i + 1}`}
+                            className="py-1 text-xs"
+                            onBlur={(e) => {
+                              const batches = alignedBatchMembers(g);
+                              while (batches.length < g.photographers.length) batches.push([]);
+                              batches[i] = [...(batches[i] || [])];
+                              batches[i][batchIndex] = e.target.value.trim();
+                              batches[i] = batches[i].filter(Boolean);
+                              updateGroup(g.id, { batchMembers: batches });
+                            }}
+                          />
+                        </div>
+                      ))}
+                      {!!g.photographers[i] && (
+                        <button
+                          type="button"
+                          title="Add a simultaneous photographer moving in the same batch"
+                          onClick={() => {
+                            const batches = Array.from({ length: Math.max(g.photographers.length, i + 1) }, (_, x) => [...(g.batchMembers?.[x] || [])]);
+                            batches[i] = [...(batches[i] || []), ""];
+                            updateGroup(g.id, { batchMembers: batches });
+                          }}
+                          className="mt-1 rounded px-1 py-0.5 text-[10px] font-bold text-blue-600 hover:bg-blue-50"
+                        >
+                          + batch
+                        </button>
+                      )}
+                      <span className="mt-1 block text-[9px] font-bold uppercase tracking-wide text-slate-400">
+                        {!g.terminalStation && i === g.photographers.length - 1 ? "Coverage station" : "Shift 1 station"}
+                      </span>
                       <Select
                         value={g.stations?.[i] || ""}
+                        aria-label={!g.terminalStation && i === g.photographers.length - 1 ? `Temporary coverage station at position ${i + 1}` : `Shift 1 station at position ${i + 1}`}
+                        title={!g.terminalStation && i === g.photographers.length - 1 ? "Station where the final jumper endpoint is covering and must be released" : "Current Shift 1 station shared by the photographer batch at this position"}
                         onChange={(e) => {
                           const stations = Array.from({ length: Math.max(g.photographers.length, i + 1) }, (_, x) => g.stations?.[x] || "");
                           stations[i] = e.target.value;
                           updateGroup(g.id, { stations });
                         }}
-                        className="mt-1 px-1 py-1 text-[11px] leading-tight"
+                        className="mt-0.5 px-1 py-1 text-[11px] leading-tight"
                       >
                         <option value=""></option>
                         {HYROX_STATIONS.filter((st) => !isExternal(st)).map((st) => (
                           <option key={st} value={st}>{st}</option>
                         ))}
                       </Select>
+                      {!!g.photographers[i] && i === g.photographers.length - 1 && g.photographers.length > 1 && (!!g.terminalStation || !jumperTags.has(String(g.photographers[i] || "").trim())) && (
+                        <Select
+                          value={g.terminalStation || ""}
+                          aria-label="Open handover terminal station"
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            const patch: Partial<HyroxSwitchGroup> = value ? { terminalStation: value } : { terminalStation: undefined };
+                            const nextGroup = { ...g, ...patch };
+                            patch.stations = autoPopulatedSwitchStations(nextGroup, g.photographers, g.stations || []);
+                            updateGroup(g.id, patch);
+                          }}
+                          className="mt-1 border-blue-200 px-1 py-1 text-[11px] leading-tight text-blue-700"
+                        >
+                          <option value="">Closed chain — no open end</option>
+                          {HYROX_STATIONS.filter((st) => !isExternal(st)).map((st) => (
+                            <option key={st} value={st}>Open end → {st}</option>
+                          ))}
+                        </Select>
+                      )}
                     </td>
                   ))}
                   <td className="px-2 py-1.5 text-right">
                     <div className="flex items-center gap-1">
                       <button
                         title="Add photographer column"
-                        onClick={() => updateGroup(g.id, { photographers: [...g.photographers, ""] })}
+                        onClick={() => {
+                          const photographers = [...g.photographers, ""];
+                          updateGroup(g.id, {
+                            photographers,
+                            stations: autoPopulatedSwitchStations(g, photographers, g.stations || []),
+                          });
+                        }}
                         className="rounded p-1 text-slate-400 hover:bg-slate-100"
                       >
                         <Plus size={14} />
@@ -1879,9 +1998,21 @@ export default function HyroxTactic({ event, patch, setEvent, saving, writeClien
             </tbody>
           </table>
         </div>
+        {(() => {
+          const switchWarnings = hyroxSwitchScheduleWarnings({ tactic, jumpers: day?.jumpers });
+          return switchWarnings.length > 0 && (
+            <div className="mx-4 mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-snug text-amber-900">
+              <b>Switch schedule may no longer match the current assignments.</b>
+              <ul className="mt-1 list-disc pl-4">
+                {switchWarnings.map((warning, index) => <li key={index}>{warning}</li>)}
+              </ul>
+              Manual edits are preserved — review the transition before publishing or relying on it.
+            </div>
+          );
+        })()}
         {tactic.switchGroups.length > 0 && (
           <p className="px-4 pb-3 text-xs text-slate-400">
-            Photographer 1 moves to Photographer 2&apos;s station, 2 → 3, and so on — the last in each group stays put.
+            The station under a moving photographer is that photographer&apos;s current Shift 1 station. Position 1 moves to the station shown at Position 2, 2 → 3, and so on. People shown with + in one position move together as one batch and must share that Shift 1 station. In a closed row the final position is reserved for the jumper endpoint: its label is the temporary coverage/release station, not a primary Shift 1 assignment. Use an open-end select when the final photographer is genuinely a mover in an unequal-staffing chain that does not close.
           </p>
         )}
         <div className="px-4 pb-4">

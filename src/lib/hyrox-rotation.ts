@@ -4,14 +4,17 @@
  * Pure constraint-solving helpers shared by the preview/apply API and tests.
  * No AI or randomness: identical event data + identical configuration always
  * produce the same assignment plan. The generator writes only primary
- * photographer arrays on non-external HYROX stations. LS crew, jumper cover,
- * break windows, switch groups, notes and publication state are facts outside
- * the generated decision surface and are preserved verbatim.
+ * photographer arrays on non-external HYROX stations plus the Shift 1 → Shift 2
+ * Switch schedule on supported two-shift days. LS crew, jumper cover, break
+ * windows, unrelated notes and publication state are facts outside the generated
+ * decision surface and are preserved verbatim; generated Switch rows remain ordinary
+ * editable schedule content.
  */
-import type { EventDTO, HyroxDayPlan, HyroxStationPlan, HyroxWorkloadConfig, Photographer } from "@/types";
+import type { EventDTO, HyroxDayPlan, HyroxStationPlan, HyroxSwitchGroup, HyroxWorkloadConfig, Photographer } from "@/types";
 import { dateRangeYmd } from "@/lib/utils";
 import { isExternalHyroxStation } from "@/lib/hyrox-analysis";
 import {
+  isYoungstarsEventType,
   blankHyroxStation,
   defaultHyroxTactic,
   hyroxStationsForType,
@@ -30,6 +33,20 @@ import {
   type HyroxFairnessTargetResult,
   type HyroxWorkloadAnalysisResult,
 } from "@/lib/hyrox-workload";
+import { planHyroxTransition, type TransitionCompletenessReport } from "@/lib/hyrox-transition";
+import {
+  HYROX_PATTERN_STATION_INDEX,
+  analyzeHyroxTransitionPattern,
+  detectStandardPatternProfile,
+  expandPatternMovementSlots,
+  patternCandidateScore,
+  patternCandidatesFor,
+  patternProfileKey,
+  referencePatternFor,
+  type HyroxPatternProfile,
+  type HyroxPatternStationLetter,
+  type HyroxTransitionPattern,
+} from "@/lib/hyrox-patterns";
 
 export interface RotationScopeDay {
   date: string; // YYYY-MM-DD
@@ -98,6 +115,14 @@ export interface RotationOptions {
   preserveExisting: boolean;
 }
 
+export interface RotationTransitionPatternConfig {
+  /** auto = best compatible pattern per day; consistent = retain the selected
+      abstract pattern across compatible matching days; selected = explicit
+      catalogue/variant id; flexible = unrestricted existing optimization. */
+  mode?: "auto" | "consistent" | "selected" | "flexible";
+  patternId?: string;
+}
+
 export interface RotationConfig {
   scope: RotationScopeDay[];
   photographers: RotationPhotographerConfig[];
@@ -109,6 +134,8 @@ export interface RotationConfig {
   jumpers?: RotationJumperConfig[];
   locks: RotationLock[];
   options: RotationOptions;
+  /** Adaptive SG-21 exchange-pattern selection. Omitted means automatic. */
+  transitionPattern?: RotationTransitionPatternConfig;
   /** Event-specific private timing, difficulty and break-planning input. */
   workload?: HyroxWorkloadConfig;
 }
@@ -155,6 +182,70 @@ export interface RotationUnitSummary {
   created: boolean;
 }
 
+/** Compact operational preview of one generated Shift 1 → Shift 2 transition.
+    It uses the same editable group shape as the canonical Switch schedule so
+    Review does not present an abstract plan that Apply might serialize differently. */
+export interface RotationTransitionSummary {
+  date: string;
+  availableJumpers: string[];
+  usedJumpers: string[];
+  photographersTransitioning: number;
+  transitionCycles: number;
+  closedCycles: number;
+  openPaths: number;
+  parallelStarts: number;
+  maxConcurrentJumpers: number;
+  initialJumperUtilization: number;
+  structuralInitialJumperTarget: number;
+  plannedInitialJumperUtilization: number;
+  initialJumperIdleReasons: string[];
+  longestChainStages: number;
+  longChainCount: number;
+  makespanStages: number;
+  maxJumperStages: number;
+  jumperLoadImbalanceStages: number;
+  maxJumperComplexity: number;
+  jumperComplexityImbalance: number;
+  coverageConflicts: number;
+  completeness?: TransitionCompletenessReport;
+  replacesExistingSchedule: boolean;
+  warnings: string[];
+  assumptions: string[];
+  groups: HyroxSwitchGroup[];
+  switchNote?: string;
+  /** Existing editable content disclosed in Review when it will be replaced. */
+  existingGroups?: HyroxSwitchGroup[];
+  existingSwitchNote?: string;
+  /** Adaptive pattern decision and honest fallback disclosure. */
+  pattern?: RotationTransitionPatternSummary;
+}
+
+export interface RotationTransitionPatternSummary {
+  status: "selected" | "fallback" | "unavailable" | "disabled";
+  staffingProfile?: string;
+  patternId?: string;
+  patternLabel?: string;
+  patternSource?: HyroxTransitionPattern["source"];
+  patternCodes?: string[];
+  candidateCount?: number;
+  exactStaffing?: boolean;
+  referenceCoverageValid?: boolean;
+  exchangeGroups?: number;
+  initialJumperUtilization?: number;
+  availableJumpers?: number;
+  followUpGroups?: number;
+  maxStationsPerGroup?: number;
+  batchedPhotographers?: number;
+  dependencyStages?: number;
+  enforcedMovementSlots?: boolean;
+  fallbackReason?: string;
+  /** Explains a compatible alternative-pattern substitution when the leading
+      abstract pattern was valid but impractical for these people/constraints. */
+  selectionNote?: string;
+  executionNote?: string;
+  analysisIssues?: string[];
+}
+
 export interface RotationOptimizationSummary {
   strategy: "bounded-deterministic-refinement";
   evaluations: number;
@@ -166,6 +257,17 @@ export interface RotationOptimizationSummary {
   afterWeightedSpreadCentiminutes: number | null;
   /** Honest local-search outcome; never a claim of a proven global optimum. */
   note: string;
+  /** TL-facing directional disclosure when the joint bounded search traded one objective family against another. */
+  tradeoffNote?: string;
+}
+
+export interface RotationEquipmentWarning {
+  date: string;
+  shift: number;
+  stationIndex: number;
+  station: string;
+  tag: string;
+  fit: "yellow" | "red";
 }
 
 export interface RotationSummary {
@@ -180,10 +282,14 @@ export interface RotationSummary {
   createdShifts: { date: string; shift: number }[];
   jumperChanges: { date: string; before: string[]; after: string[] }[];
   units: RotationUnitSummary[];
+  /** Yellow/red generated station-fit assignments, exposed so Review can
+      disclose exactly who is affected without recalculating equipment rules. */
+  equipmentWarnings?: RotationEquipmentWarning[];
   workload: RotationWorkloadRow[];
   workloadIntelligence?: HyroxWorkloadAnalysisResult;
   optimization?: RotationOptimizationSummary;
   fairness?: RotationFairnessComparison;
+  transitions?: RotationTransitionSummary[];
   soft: {
     sameDayStationRepeats: number;
     consecutiveDayStationRepeats: number;
@@ -345,6 +451,10 @@ export function canonicalRotationConfig(config: RotationConfig, workloadFallback
       avoidHardStationSequences: config.options?.avoidHardStationSequences ?? true,
       preferEquipmentFit: !!config.options?.preferEquipmentFit,
       preserveExisting: !!config.options?.preserveExisting,
+    },
+    transitionPattern: config.transitionPattern === undefined ? undefined : {
+      mode: config.transitionPattern.mode || "auto",
+      patternId: config.transitionPattern.patternId ? String(config.transitionPattern.patternId) : undefined,
     },
     workload: normalizeHyroxWorkloadConfig(config.workload === undefined ? workloadFallback : config.workload),
   };
@@ -839,6 +949,112 @@ function assignShiftByFlow(
   return { ok: flow === requiredFlow, byStation };
 }
 
+/** Pattern-constrained unit-capacity flow. Unlike ordinary shift assignment,
+    each Shift 1 photographer is an explicit origin-person node and can send its
+    single unit only through aggregate origin→destination movement edge nodes
+    present in the selected exchange pattern. Edge nodes carry the pattern's
+    exact movement-slot capacity, so the resulting Shift 2 composition exhausts
+    the abstract movement slots rather than merely resembling them. */
+function assignPatternedShiftByFlow(
+  movementCounts: Map<string, number>,
+  originPeople: { tag: string; stationIndex: number }[],
+  demands: { stationIndex: number; slots: number }[],
+  candidates: Map<number, { tag: string; cost: number }[]>
+): FlowAssignment {
+  const source = 0;
+  const personBase = 1;
+  const edgeKeys = [...movementCounts.keys()].filter((key) => (movementCounts.get(key) || 0) > 0).sort();
+  const edgeBase = personBase + originPeople.length;
+  const destinationBase = edgeBase + edgeKeys.length;
+  const sink = destinationBase + demands.length;
+  const graph: FlowEdge[][] = Array.from({ length: sink + 1 }, () => []);
+  const demandNode = new Map<number, number>();
+  demands.forEach((demand, index) => demandNode.set(demand.stationIndex, destinationBase + index));
+  const edgeNode = new Map<string, number>();
+  edgeKeys.forEach((key, index) => edgeNode.set(key, edgeBase + index));
+  const candidateCost = new Map<string, number>();
+  for (const demand of demands) {
+    for (const candidate of candidates.get(demand.stationIndex) || []) {
+      candidateCost.set(`${demand.stationIndex}|${candidate.tag}`, candidate.cost);
+    }
+  }
+  const personEdges: { personNode: number; edge: number; destination: number; tag: string }[] = [];
+  originPeople.forEach((person, personIndex) => {
+    const personNode = personBase + personIndex;
+    addFlowEdge(graph, source, personNode, 1, 0);
+    for (const key of edgeKeys) {
+      const [fromText, toText] = key.split("->");
+      if (Number(fromText) !== person.stationIndex) continue;
+      const destination = Number(toText);
+      const destinationNode = demandNode.get(destination);
+      const cost = candidateCost.get(`${destination}|${person.tag}`);
+      if (destinationNode === undefined || cost === undefined) continue;
+      const edgeIndex = addFlowEdge(graph, personNode, edgeNode.get(key)!, 1, cost);
+      personEdges.push({ personNode, edge: edgeIndex, destination, tag: person.tag });
+    }
+  });
+  for (const key of edgeKeys) {
+    const [, toText] = key.split("->");
+    const destinationNode = demandNode.get(Number(toText));
+    if (destinationNode === undefined) continue;
+    addFlowEdge(graph, edgeNode.get(key)!, destinationNode, movementCounts.get(key) || 0, 0);
+  }
+  for (const demand of demands) {
+    addFlowEdge(graph, demandNode.get(demand.stationIndex)!, sink, demand.slots, 0);
+  }
+
+  const requiredFlow = demands.reduce((sum, demand) => sum + demand.slots, 0);
+  let flow = 0;
+  while (flow < requiredFlow) {
+    const n = graph.length;
+    const dist = Array<number>(n).fill(Number.POSITIVE_INFINITY);
+    const prevNode = Array<number>(n).fill(-1);
+    const prevEdge = Array<number>(n).fill(-1);
+    dist[source] = 0;
+    for (let pass = 0; pass < n - 1; pass++) {
+      let updated = false;
+      for (let u = 0; u < n; u++) {
+        if (!Number.isFinite(dist[u])) continue;
+        for (let ei = 0; ei < graph[u].length; ei++) {
+          const edge = graph[u][ei];
+          if (edge.cap <= 0) continue;
+          const next = dist[u] + edge.cost;
+          if (next < dist[edge.to]) {
+            dist[edge.to] = next;
+            prevNode[edge.to] = u;
+            prevEdge[edge.to] = ei;
+            updated = true;
+          }
+        }
+      }
+      if (!updated) break;
+    }
+    if (!Number.isFinite(dist[sink])) break;
+    let v = sink;
+    while (v !== source) {
+      const u = prevNode[v];
+      const ei = prevEdge[v];
+      if (u < 0 || ei < 0) break;
+      graph[u][ei].cap -= 1;
+      graph[v][graph[u][ei].rev].cap += 1;
+      v = u;
+    }
+    flow += 1;
+  }
+
+  const byStation = new Map<number, string[]>();
+  if (flow === requiredFlow) {
+    for (const meta of personEdges) {
+      if (graph[meta.personNode][meta.edge].cap === 0) {
+        const list = byStation.get(meta.destination) || [];
+        list.push(meta.tag);
+        byStation.set(meta.destination, list);
+      }
+    }
+  }
+  return { ok: flow === requiredFlow, byStation };
+}
+
 interface AssignmentFact {
   tag: string;
   stationIndex: number;
@@ -923,6 +1139,205 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     if (jumpers.length) day.jumpers = jumpers;
     else delete day.jumpers;
   }
+
+  // SG-21 adaptive pattern detection happens before individual assignment.
+  // The pattern is an aggregate movement-slot constraint; people are then
+  // assigned into those slots by the fairness/equipment-aware flow below.
+  type DayPatternState = {
+    date: string;
+    status: "selected" | "fallback" | "unavailable" | "disabled";
+    profile?: HyroxPatternProfile;
+    selection?: {
+      pattern: HyroxTransitionPattern;
+      analysis: ReturnType<typeof analyzeHyroxTransitionPattern>;
+      score: number;
+      candidates: number;
+    };
+    /** Operational-ranked compatible alternatives available if the leading
+        pattern cannot accept a complete person-level assignment. Manual
+        "selected" mode deliberately contains only the TL-chosen pattern. */
+    candidateSelections?: NonNullable<DayPatternState["selection"]>[];
+    movementCounts?: Map<string, number>;
+    fallbackReason?: string;
+    selectionNote?: string;
+    enforcedMovementSlots: boolean;
+  };
+  const patternMode = config.transitionPattern?.mode || "auto";
+  const patternStates = new Map<string, DayPatternState>();
+  const selectedPatternCache = new Map<string, NonNullable<DayPatternState["selection"]>>();
+  const rankedPatternSelections = (profile: HyroxPatternProfile) => {
+    const candidates = patternCandidatesFor(profile);
+    return candidates
+      .map((pattern) => ({ pattern, ...patternCandidateScore(pattern), candidates: candidates.length }))
+      .sort((a, b) => a.score - b.score || a.pattern.id.localeCompare(b.pattern.id));
+  };
+  const fixtureCompatiblePatternSelections = (profile: HyroxPatternProfile) =>
+    rankedPatternSelections(profile).filter((entry) => entry.analysis.exactStaffing && entry.analysis.coverageValid);
+  const movementCountsForPattern = (pattern: HyroxTransitionPattern) => {
+    const counts = new Map<string, number>();
+    for (const slot of expandPatternMovementSlots(pattern)) {
+      const from = HYROX_PATTERN_STATION_INDEX[slot.from];
+      const to = HYROX_PATTERN_STATION_INDEX[slot.to];
+      const key = `${from}->${to}`;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return counts;
+  };
+  const scopedGenerationDates = [...new Set(scopeUnits.map((unit) => unit.date))].sort();
+  const patternCountsForShift = (date: string, shift: number) => {
+    const counts = Object.fromEntries(
+      Object.entries(HYROX_PATTERN_STATION_INDEX).map(([letter, stationIndex]) => {
+        // A locked cell is exact staffing truth for generation, not merely a
+        // preference. Profile detection must therefore use its actual locked
+        // size; otherwise a reduced or enlarged lock could be falsely treated
+        // as the standard equal-staffing domain.
+        const lock = prepared.locks.get(cellKey(date, shift, stationIndex));
+        return [letter, lock ? lock.photographers.length : prepared.slotsFor(date, shift, stationIndex)];
+      })
+    ) as Record<HyroxPatternStationLetter, number>;
+    return counts;
+  };
+  for (const date of scopedGenerationDates) {
+    const state: DayPatternState = { date, status: "unavailable", enforcedMovementSlots: false };
+    patternStates.set(date, state);
+    if (isYoungstarsEventType(event.type)) {
+      state.status = "disabled";
+      state.fallbackReason = "HYROX Youngstars does not use the adult Switch transition pattern library.";
+      continue;
+    }
+    if (patternMode === "flexible") {
+      state.status = "disabled";
+      state.fallbackReason = "Flexible unrestricted transition optimization was explicitly selected.";
+      continue;
+    }
+    const shifts = [...new Set(scopeUnits.filter((unit) => unit.date === date).map((unit) => unit.shift))].sort((a, b) => a - b);
+    if (!shifts.includes(0) || !shifts.includes(1)) {
+      state.fallbackReason = "Both Shift 1 and Shift 2 must be selected before a closed standard exchange pattern can constrain the day; flexible optimization remains available.";
+      continue;
+    }
+    const jumperCount = prepared.jumperByDate.get(date)?.size || 0;
+    const firstCounts = patternCountsForShift(date, 0);
+    const secondCounts = patternCountsForShift(date, 1);
+    const equalStaffing = (Object.keys(firstCounts) as HyroxPatternStationLetter[]).every((letter) => firstCounts[letter] === secondCounts[letter]);
+    if (!equalStaffing) {
+      state.fallbackReason = "Shift 1 and Shift 2 primary staffing differ, so the standard closed-pattern domain does not apply; flexible open-path optimization is used.";
+      continue;
+    }
+    const profile = detectStandardPatternProfile(firstCounts, jumperCount);
+    if (!profile) {
+      const jumperText = jumperCount === 3 || jumperCount === 4 ? `${jumperCount} jumpers` : `${jumperCount} jumper(s), not the supported 3 or 4`;
+      state.fallbackReason = `Configured staffing (${Object.entries(firstCounts).map(([letter, count]) => `${letter}${count}`).join(" ")}) with ${jumperText} is outside the standard 36-profile pattern domain; flexible optimization is used.`;
+      continue;
+    }
+    state.profile = profile;
+    const cacheKey = `${patternProfileKey(profile)}|${profile.jumpers}`;
+    const ranked = fixtureCompatiblePatternSelections(profile);
+    let selection: NonNullable<DayPatternState["selection"]> | undefined;
+    let alternatives: NonNullable<DayPatternState["selection"]>[] = [];
+    if (patternMode === "selected" && !config.transitionPattern?.patternId) {
+      state.status = "fallback";
+      state.fallbackReason = "Manual pattern strategy was selected without choosing a compatible pattern; flexible optimization is used instead of silently substituting one.";
+      continue;
+    }
+    if (patternMode === "selected" && config.transitionPattern?.patternId) {
+      selection = ranked.find((entry) => entry.pattern.id === config.transitionPattern?.patternId);
+      if (!selection) {
+        state.status = "fallback";
+        state.fallbackReason = `The explicitly selected transition pattern ${config.transitionPattern.patternId} is not compatible with detected profile ${cacheKey}; flexible optimization is used.`;
+        continue;
+      }
+      // An explicit TL choice is never silently replaced by another abstract
+      // pattern. If people cannot be assigned into it, the disclosed fallback
+      // is flexible optimization.
+      alternatives = [selection];
+    } else if (patternMode === "consistent") {
+      // Consistent mode deliberately prefers the stable reference fixture over
+      // a possibly marginally better enumerated variant. Compatible alternatives
+      // remain available only when that reference cannot accept a complete
+      // person-level assignment.
+      if (!selectedPatternCache.has(cacheKey)) {
+        const reference = referencePatternFor(profile);
+        if (reference) {
+          const scored = patternCandidateScore(reference);
+          selectedPatternCache.set(cacheKey, {
+            pattern: reference,
+            analysis: scored.analysis,
+            score: scored.score,
+            candidates: ranked.length,
+          });
+        }
+      }
+      selection = selectedPatternCache.get(cacheKey);
+      alternatives = selection ? [selection, ...ranked.filter((entry) => entry.pattern.id !== selection!.pattern.id)] : [];
+    } else {
+      selection = ranked[0];
+      alternatives = ranked;
+    }
+    if (!selection) {
+      state.status = "fallback";
+      state.fallbackReason = `No bounded exact-cover exchange pattern was available for detected profile ${cacheKey}; flexible optimization is used.`;
+      continue;
+    }
+    if (!selection.analysis.exactStaffing || !selection.analysis.coverageValid) {
+      state.status = "fallback";
+      state.fallbackReason = `The best compatible pattern candidate failed its fixture validation (${selection.analysis.issues.slice(0, 2).join(" ") || "unknown issue"}); flexible optimization is used.`;
+      continue;
+    }
+    state.status = "selected";
+    state.selection = selection;
+    state.candidateSelections = alternatives.length ? alternatives : [selection];
+    state.movementCounts = movementCountsForPattern(selection.pattern);
+  }
+
+  const movementMismatchForRows = (expected: Map<string, number>, firstRows: HyroxStationPlan[], secondRows: HyroxStationPlan[]) => {
+    const originByTag = new Map<string, number>();
+    const destinationByTag = new Map<string, number>();
+    for (const stationIndex of shootingIndexes) {
+      const firstRow = stationPlanAt(firstRows, stations, stationIndex);
+      const secondRow = stationPlanAt(secondRows, stations, stationIndex);
+      for (const tag of firstRow?.photographers || []) {
+        const clean = cleanTag(tag);
+        if (clean && !originByTag.has(clean)) originByTag.set(clean, stationIndex);
+      }
+      for (const tag of secondRow?.photographers || []) {
+        const clean = cleanTag(tag);
+        if (clean && !destinationByTag.has(clean)) destinationByTag.set(clean, stationIndex);
+      }
+    }
+    const actual = new Map<string, number>();
+    for (const [tag, from] of originByTag) {
+      const to = destinationByTag.get(tag);
+      if (to === undefined || to === from) continue;
+      const key = `${from}->${to}`;
+      actual.set(key, (actual.get(key) || 0) + 1);
+    }
+    let mismatch = 0;
+    for (const key of new Set([...actual.keys(), ...expected.keys()])) {
+      mismatch += Math.abs((actual.get(key) || 0) - (expected.get(key) || 0));
+    }
+    return mismatch;
+  };
+
+  const preferredTransitionPatternFor = (date: string, firstRows: HyroxStationPlan[], secondRows: HyroxStationPlan[]) => {
+    const state = patternStates.get(date);
+    if (!state?.enforcedMovementSlots || !state.selection || !state.movementCounts) return undefined;
+    // The pattern-specific Hero Wall coverage assumption and exact grouping are
+    // legitimate only while the person-level movement graph still matches the
+    // selected slots. A fairness-driven deviation must become a conservative
+    // flexible transition before it is disclosed as fallback.
+    if (movementMismatchForRows(state.movementCounts, firstRows, secondRows)) return undefined;
+    return {
+      id: state.selection.pattern.id,
+      label: state.selection.pattern.label,
+      groups: state.selection.pattern.groups.map((group) => ({
+        code: group.code,
+        stationPath: group.stations.map((letter) => HYROX_PATTERN_STATION_INDEX[letter]),
+        batchSize: group.batchSize,
+        referenceStartStage: group.referenceStartStage,
+        jumperLane: group.jumperLane,
+      })),
+    };
+  };
 
   // The shared SG-19 workload resolver supplies deterministic station/shift
   // timing estimates to the optimizer. It is the same calculation vocabulary
@@ -1169,6 +1584,23 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
           else if (fit === "green") cost -= 30;
           // unknown equipment is neutral: absence of data is never evidence of a mismatch
         }
+        const selectedDayPattern = unit.shift === 0 && patternStates.get(unit.date)?.status === "selected" ? patternStates.get(unit.date) : undefined;
+        if (selectedDayPattern && cfg.unavailable.includes(unitKey(unit.date, 1))) {
+          // Standard closed patterns require the same primary person to occupy
+          // one outgoing and one incoming movement slot. A Shift-2-unavailable
+          // person cannot do that; this is a strong constructive penalty rather
+          // than a hidden hard exclusion so sparse rosters can still fall back.
+          cost += 4000;
+        }
+        if (selectedDayPattern?.movementCounts) {
+          const hasPatternRoute = [...selectedDayPattern.movementCounts.keys()].some((key) => {
+            const [fromText, toText] = key.split("->");
+            if (Number(fromText) !== demand.stationIndex) return false;
+            const destination = Number(toText);
+            return cfg.allowedStations === null || cfg.allowedStations.includes(destination);
+          });
+          if (!hasPatternRoute) cost += 3500;
+        }
         if (config.options.preserveExisting && (beforeByStation.get(demand.stationIndex) || []).includes(tag)) cost -= 100;
         list.push({ tag, cost });
       }
@@ -1176,7 +1608,107 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     }
 
     const requiredFlow = demands.reduce((n, d) => n + d.slots, 0);
-    const assigned = assignShiftByFlow(demands, candidates, photographerOrder, requiredFlow);
+    let assigned: FlowAssignment = assignShiftByFlow(demands, candidates, photographerOrder, requiredFlow);
+    const dayPattern = patternStates.get(unit.date);
+    if (unit.shift === 1 && dayPattern?.status === "selected" && dayPattern.movementCounts && dayPattern.selection) {
+      const firstShiftRows = day.tactic.shifts[0] || [];
+      const originPeople: { tag: string; stationIndex: number }[] = [];
+      const originTagCounts = new Map<string, number>();
+      for (const stationIndex of shootingIndexes) {
+        const row = stationPlanAt(firstShiftRows, stations, stationIndex);
+        for (const tag of row?.photographers || []) {
+          const clean = cleanTag(tag);
+          if (!clean) continue;
+          originPeople.push({ tag: clean, stationIndex });
+          originTagCounts.set(clean, (originTagCounts.get(clean) || 0) + 1);
+        }
+      }
+      const duplicateOrigin = [...originTagCounts.entries()].find(([, count]) => count > 1);
+      if (duplicateOrigin) {
+        dayPattern.status = "fallback";
+        dayPattern.fallbackReason = `${duplicateOrigin[0]} appears more than once in the complete Shift 1 context, so pattern movement-slot ownership cannot be proven; flexible optimization is used.`;
+      } else {
+        // Locked Shift 2 cells remain exact fixed facts inside the constrained
+        // flow. A compatible lock can therefore be honored; an incompatible one
+        // simply makes the pattern infeasible and produces the disclosed fallback.
+        const patternedDemands = shootingIndexes
+          .map((stationIndex) => {
+            const lock = prepared.locks.get(cellKey(unit.date, unit.shift, stationIndex));
+            return { stationIndex, slots: lock ? lock.photographers.length : prepared.slotsFor(unit.date, unit.shift, stationIndex) };
+          })
+          .filter((demand) => demand.slots > 0);
+        const patternedCandidates = new Map<number, { tag: string; cost: number }[]>();
+        for (const demand of patternedDemands) {
+          const lock = prepared.locks.get(cellKey(unit.date, unit.shift, demand.stationIndex));
+          if (lock) patternedCandidates.set(demand.stationIndex, lock.photographers.map((tag) => ({ tag, cost: 0 })));
+          else patternedCandidates.set(demand.stationIndex, [...(candidates.get(demand.stationIndex) || [])]);
+        }
+        type PatternAttempt = {
+          selection: NonNullable<DayPatternState["selection"]>;
+          movementCounts: Map<string, number>;
+          assignment: FlowAssignment;
+          cost: number;
+          order: number;
+        };
+        const attempts: PatternAttempt[] = [];
+        let firstFailureCounts = dayPattern.movementCounts;
+        const candidateSelections = dayPattern.candidateSelections?.length ? dayPattern.candidateSelections : [dayPattern.selection];
+        candidateSelections.forEach((candidateSelection, order) => {
+          const counts = movementCountsForPattern(candidateSelection.pattern);
+          const patterned = assignPatternedShiftByFlow(counts, originPeople, patternedDemands, patternedCandidates);
+          if (!patterned.ok) {
+            if (order === 0) firstFailureCounts = counts;
+            return;
+          }
+          let assignmentCost = 0;
+          for (const [destination, tags] of patterned.byStation) {
+            for (const assignedTag of tags) {
+              assignmentCost += (patternedCandidates.get(destination) || []).find((candidate) => candidate.tag === assignedTag)?.cost ?? 100000;
+            }
+          }
+          attempts.push({ selection: candidateSelection, movementCounts: counts, assignment: patterned, cost: assignmentCost, order });
+        });
+        if (attempts.length) {
+          // Operational pattern order remains the default. In automatic mode an
+          // alternative valid direction/exact-cover pattern may win only by a
+          // material person-level cost margin — for example a real qualification
+          // or large fairness advantage — not by an arbitrary tiny tie-break.
+          const leading = attempts[0];
+          let chosen = leading;
+          if (patternMode === "auto") {
+            const cheapest = [...attempts].sort((a, b) => a.cost - b.cost || a.order - b.order)[0];
+            if (cheapest.selection.pattern.id !== leading.selection.pattern.id && cheapest.cost + 500 < leading.cost) chosen = cheapest;
+          }
+          const originalSelection = dayPattern.selection;
+          assigned = chosen.assignment;
+          dayPattern.selection = chosen.selection;
+          dayPattern.movementCounts = chosen.movementCounts;
+          dayPattern.enforcedMovementSlots = true;
+          if (chosen.selection.pattern.id !== originalSelection.pattern.id) {
+            const originalSucceeded = attempts.some((attempt) => attempt.selection.pattern.id === originalSelection.pattern.id);
+            dayPattern.selectionNote = !originalSucceeded
+              ? `The leading pattern ${originalSelection.pattern.label} could not accept a complete assignment under the actual qualifications, locks, availability or Shift 1 ownership; compatible alternative ${chosen.selection.pattern.label} is used instead.`
+              : `Alternative pattern ${chosen.selection.pattern.label} provides a materially better person-level fairness/qualification assignment than ${originalSelection.pattern.label} while remaining coverage-compatible.`;
+          }
+        } else {
+          const failureCounts = firstFailureCounts;
+          const blockedOrigins = originPeople.filter((person) => ![...failureCounts.keys()].some((key) => {
+            const [fromText, toText] = key.split("->");
+            if (Number(fromText) !== person.stationIndex) return false;
+            const destination = Number(toText);
+            return (patternedCandidates.get(destination) || []).some((candidate) => candidate.tag === person.tag);
+          })).map((person) => `${person.tag} at ${stations[person.stationIndex]}`);
+          const lockedCount = shootingIndexes.filter((stationIndex) => prepared.locks.has(cellKey(unit.date, unit.shift, stationIndex))).length;
+          const detail = blockedOrigins.length
+            ? ` No compatible outgoing movement slot exists for ${blockedOrigins.slice(0, 4).join(", ")}${blockedOrigins.length > 4 ? ` and ${blockedOrigins.length - 4} more` : ""}.`
+            : lockedCount
+              ? ` ${lockedCount} locked Shift 2 cell${lockedCount === 1 ? "" : "s"} could not be reconciled with the exact slot capacities.`
+              : " The exact edge-capacity flow has no complete simultaneous assignment.";
+          dayPattern.status = "fallback";
+          dayPattern.fallbackReason = `Equipment qualifications, availability, locks or Shift 1 ownership prevent a complete assignment into the eligible movement-slot patterns.${detail} Flexible optimization is used.`;
+        }
+      }
+    }
     if (!assigned.ok) {
       const rotationNote = rotationExcluded.length
         ? ` Mandatory station rotation excluded ${[...new Set(rotationExcluded.map((entry) => `${entry.tag} at ${stations[entry.stationIndex]}`))].slice(0, 6).join(", ")} because ${rotationExcluded.length === 1 ? "that photographer is" : "they are"} already assigned to the same station on another shift of this day. Adjust conflicting locks, qualifications or staffing and regenerate.`
@@ -1246,15 +1778,25 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     scopeUnits: analysisScopeUnits,
   });
 
+  // Refinement now also owns transition efficiency. Even when the legacy
+  // workload toggles are all disabled, two-shift days still benefit from the
+  // bounded search for shorter, more parallel and better-balanced handovers.
+  // Single-shift-only scopes keep the prior behavior: no hidden refinement
+  // objective runs when every workload refinement preference is disabled.
+  const switchScheduleSupported = !isYoungstarsEventType(event.type);
+  const transitionScopePresent = switchScheduleSupported && [...new Set(scopeUnits.map((unit) => unit.date))]
+    .some((date) => (workingByDate.get(date)?.tactic.shifts.length || 0) >= 2);
   const refinementEnabled = !!(
     config.options.balanceWorkingHours ||
     config.options.balanceWeightedWorkload ||
-    config.options.avoidHardStationSequences
+    config.options.avoidHardStationSequences ||
+    transitionScopePresent
   );
   let refinementEvaluations = 0;
   let refinementChanges = 0;
   let refinementBudgetExhausted = false;
   let refinementImproved = false;
+  let refinementTradeoffNote: string | undefined;
 
   if (refinementEnabled && cells.some((cell) => !cell.locked && cell.after.length)) {
     interface RefinePosition {
@@ -1370,6 +1912,82 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
       });
     }
 
+    // SG-21 transition-aware objective. Candidate evaluation uses the same
+    // movement-graph/coverage/jumper scheduler as final plan generation, but
+    // only its dimensionless stage/complexity proxy — no invented walking time.
+    // Results are memoized because local search repeatedly evaluates unchanged
+    // neighborhoods. The assignment context includes locked and out-of-scope
+    // facts plus the current mutable positions, never the stale initial cells.
+    const transitionEvaluationCache = new Map<string, { score: number; blocking: number }>();
+    const transitionEfficiencyEvaluation = () => {
+      const byDate = new Map<string, Map<number, Map<number, string[]>>>();
+      const addAssignment = (tag: string, date: string, shift: number, stationIndex: number) => {
+        if (!shootingIndexes.includes(stationIndex)) return;
+        if (!byDate.has(date)) byDate.set(date, new Map());
+        const byShift = byDate.get(date)!;
+        if (!byShift.has(shift)) byShift.set(shift, new Map());
+        const byStation = byShift.get(shift)!;
+        if (!byStation.has(stationIndex)) byStation.set(stationIndex, []);
+        const list = byStation.get(stationIndex)!;
+        if (!list.includes(tag)) list.push(tag);
+      };
+      for (const fact of fixedFacts) addAssignment(fact.tag, fact.date, fact.shift, fact.stationIndex);
+      for (const pos of positions) addAssignment(pos.tag, pos.date, pos.shift, pos.stationIndex);
+      let score = 0;
+      let blocking = 0;
+      const dates = [...new Set(scopeUnits.map((unit) => unit.date))].sort();
+      for (const date of dates) {
+        const day = workingByDate.get(date);
+        if (!day || day.tactic.shifts.length < 2) continue;
+        const byShift = byDate.get(date) || new Map<number, Map<number, string[]>>();
+        const shiftRows = (shift: number) => shootingIndexes.map((stationIndex) => {
+          const existingRow = (day.tactic.shifts[shift] || []).find((row) => conceptualStationIndex(stations, row.station) === stationIndex);
+          return {
+            station: stations[stationIndex],
+            photographers: [...(byShift.get(shift)?.get(stationIndex) || [])].sort(),
+            ls: [],
+            breaks: existingRow?.breaks || [],
+            cover: [],
+          };
+        });
+        const timing = { ...(config.workload?.timing || {}), ...((config.workload?.dayOverrides || {})[date] || {}) };
+        const jumpers = [...(prepared.jumperByDate.get(date) || [])].sort();
+        const first = shiftRows(0);
+        const second = shiftRows(1);
+        const cacheKey = canon({ date, first, second, jumpers, handoverTime: timing.handoverTime || "" });
+        if (!transitionEvaluationCache.has(cacheKey)) {
+          const plan = planHyroxTransition({
+            date,
+            stations,
+            shootingIndexes,
+            shift1: first,
+            shift2: second,
+            jumpers,
+            breaks: day.tactic.breaks,
+            handoverTime: timing.handoverTime,
+            preferredPattern: preferredTransitionPatternFor(date, first, second),
+          });
+          transitionEvaluationCache.set(cacheKey, { score: plan.efficiencyScore, blocking: plan.issues.length });
+        }
+        const evaluation = transitionEvaluationCache.get(cacheKey)!;
+        score += evaluation.score;
+        blocking += evaluation.blocking;
+        const dayPattern = patternStates.get(date);
+        if (dayPattern?.enforcedMovementSlots && dayPattern.movementCounts) {
+          const mismatch = movementMismatchForRows(dayPattern.movementCounts, first, second);
+          if (mismatch) {
+            // Pattern adherence is a strong operational objective, not an
+            // absolute excuse for a materially unfair roster. The penalty keeps
+            // near-ties inside the selected slots, while a large fairness gain
+            // can still move to another valid pattern/flexible arrangement and
+            // is then explicitly disclosed as a fallback.
+            score += mismatch * 500;
+          }
+        }
+      }
+      return { score, blocking };
+    };
+
     const unitUsage = (omitPositions: Set<number>) => {
       const usage = new Map<string, Set<string>>();
       const add = (tag: string, date: string, shift: number) => {
@@ -1413,7 +2031,7 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
       return !usage.get(unitKey(pos.date, pos.shift))?.has(tag);
     };
 
-    const evaluate = () => {
+    const evaluateDetailed = () => {
       const totals = new Map<string, { net: number; weighted: number; hard: number }>();
       for (const [tag, base] of baseTotals) totals.set(tag, { ...base });
       for (const pos of positions) {
@@ -1590,10 +2208,18 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
       }
 
       void sameDayRepeats; // hard-constrained to zero within mutable context; counted above for disclosure only
-      return normalizedNetFairness * 12 + normalizedWeightedFairness * 8 + minuteTerm * 2 + weightedTerm * 1.5 + netSpreadHours * 30 + weightedSpreadHours * 25 + hardTerm * 6 + longDayTerm * 4 +
+      // Transition efficiency is a major joint objective, not a post-processing
+      // afterthought. The coefficient keeps it comparable with the normalized
+      // fairness dimensions: meaningful serialization/batching changes matter,
+      // while a tiny proxy difference cannot erase a large fairness regression.
+      const transitionEvaluation = switchScheduleSupported ? transitionEfficiencyEvaluation() : { score: 0, blocking: 0 };
+      const transitionTerm = transitionEvaluation.score * 0.3;
+      const nonTransitionTerm = normalizedNetFairness * 12 + normalizedWeightedFairness * 8 + minuteTerm * 2 + weightedTerm * 1.5 + netSpreadHours * 30 + weightedSpreadHours * 25 + hardTerm * 6 + longDayTerm * 4 +
         consecutiveRepeats * 240 + separateRepeats * 40 +
         hardShiftSequences * 350 + hardDaySequences * 180 + pushPullPairs * 150 + equipmentTerm + preservationTerm;
+      return { total: nonTransitionTerm + transitionTerm, nonTransitionTerm, transitionTerm, transitionBlocking: transitionEvaluation.blocking };
     };
+    const initialObjectiveDetails = evaluateDetailed();
 
     const burden = () => {
       const totals = new Map<string, number>();
@@ -1605,7 +2231,16 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     const MAX_REFINEMENT_EVALUATIONS = 1200;
     const MAX_REFINEMENT_CHANGES = 28;
     while (refinementChanges < MAX_REFINEMENT_CHANGES && refinementEvaluations < MAX_REFINEMENT_EVALUATIONS) {
-      const currentObjective = evaluate();
+      const currentDetails = evaluateDetailed();
+      const currentObjective = currentDetails.total;
+      // Transition infeasibility is a hard constraint once a feasible current
+      // candidate exists: fairness can never purchase a coverage-invalid or
+      // resource-invalid handover. If the initial bounded assignment is itself
+      // invalid, refinement may still move monotonically toward fewer blocking
+      // transition issues; final independent validation remains authoritative.
+      const transitionCandidateRejected = (details: ReturnType<typeof evaluateDetailed>) =>
+        details.transitionBlocking > currentDetails.transitionBlocking ||
+        (currentDetails.transitionBlocking === 0 && details.transitionBlocking > 0);
       const totals = burden();
       const ranked = [...prepared.rosterIndex.keys()]
         .filter((tag) => prepared.photoCfg.get(tag)?.eligible)
@@ -1623,9 +2258,10 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
         const before = pos.tag;
         pos.tag = receiver;
         refinementEvaluations++;
-        const objective = evaluate();
+        const details = evaluateDetailed();
+        const objective = details.total;
         pos.tag = before;
-        if (objective < currentObjective - 0.000001 && (!best || objective < best.objective)) {
+        if (!transitionCandidateRejected(details) && objective < currentObjective - 0.000001 && (!best || objective < best.objective)) {
           best = { type: "move", a: positionIndex, b: -1, tag: receiver, objective };
         }
       };
@@ -1641,10 +2277,11 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
         a.tag = bt;
         b.tag = at;
         refinementEvaluations++;
-        const objective = evaluate();
+        const details = evaluateDetailed();
+        const objective = details.total;
         a.tag = at;
         b.tag = bt;
-        if (objective < currentObjective - 0.000001 && (!best || objective < best.objective)) {
+        if (!transitionCandidateRejected(details) && objective < currentObjective - 0.000001 && (!best || objective < best.objective)) {
           best = { type: "swap", a: ai, b: bi, tag: "", objective };
         }
       };
@@ -1680,7 +2317,7 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
       // calendar-adjacent day (in either mutable or fixed/locked context) are
       // explicitly tried against every eligible receiver, plus cross-day swaps
       // with positions on the adjacent days. All candidates flow through the
-      // same evaluate() and canAssign() hard-constraint gate, so a repair is
+      // same evaluateDetailed() and canAssign() hard-constraint gate, so a repair is
       // only ever accepted when it improves the complete event objective.
       {
         const occurrenceDates = new Map<string, Set<string>>();
@@ -1731,6 +2368,16 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
       }
       refinementChanges++;
       refinementImproved = true;
+    }
+    const finalObjectiveDetails = evaluateDetailed();
+    if (refinementImproved) {
+      const fairnessDelta = finalObjectiveDetails.nonTransitionTerm - initialObjectiveDetails.nonTransitionTerm;
+      const transitionDelta = finalObjectiveDetails.transitionTerm - initialObjectiveDetails.transitionTerm;
+      if (fairnessDelta > 0.5 && transitionDelta < -0.5) {
+        refinementTradeoffNote = "Trade-off disclosure: the net bounded refinement favored a simpler or more parallel transition at the expense of part of the fairness/preference objective. Compare the fairness comparison with the Switch schedule preview before Apply.";
+      } else if (fairnessDelta < -0.5 && transitionDelta > 0.5) {
+        refinementTradeoffNote = "Trade-off disclosure: the net bounded refinement favored fairness or another rotation preference at the expense of a more complex transition. Compare the fairness comparison with the Switch schedule preview before Apply.";
+      }
     }
     refinementBudgetExhausted = refinementEvaluations >= MAX_REFINEMENT_EVALUATIONS || refinementChanges >= MAX_REFINEMENT_CHANGES;
 
@@ -1789,11 +2436,12 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     afterNetSpreadMinutes: exactAfterRefinement.stats.netSpreadMinutes,
     beforeWeightedSpreadCentiminutes: exactBeforeRefinement.stats.weightedSpreadCentiminutes,
     afterWeightedSpreadCentiminutes: exactAfterRefinement.stats.weightedSpreadCentiminutes,
+    tradeoffNote: refinementTradeoffNote,
     note: refinementEnabled
       ? refinementImproved
-        ? "Bounded deterministic local refinement improved the combined multi-objective score while preserving validated hard constraints; inspect the shown spread metrics because this is not a claimed global optimum."
-        : "No valid bounded move improved fairness without sacrificing another objective or violating hard constraints; this is not a claimed global optimum."
-      : "Workload balancing preferences were disabled, so no refinement pass ran.",
+        ? "Bounded deterministic local refinement improved the combined fairness/transition multi-objective score while preserving validated hard constraints; inspect the fairness comparison and transition preview because this is not a claimed global optimum."
+        : "No valid bounded move improved the joint fairness/transition objective without sacrificing another objective or violating hard constraints; this is not a claimed global optimum."
+      : "Workload balancing preferences were disabled and no supported Shift 1 → Shift 2 transition boundary exists, so no refinement pass ran.",
   };
 
   // Post-generation hard validation. This is deliberately independent of the
@@ -1872,6 +2520,198 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     return { ok: false, problems, cells: [], hyrox: [], changedDates: [], summary, resultFingerprint: "" };
   }
 
+  // Pattern adherence is re-checked after the bounded joint refinement. The
+  // refinement objective penalizes mismatch strongly, so this should normally
+  // be a no-op; if a materially better fairness interaction nevertheless deviates, disclose flexible use
+  // rather than falsely labelling the result as the selected pattern.
+  for (const state of patternStates.values()) {
+    if (!state.enforcedMovementSlots || !state.movementCounts) continue;
+    const day = workingByDate.get(state.date);
+    if (!day || day.tactic.shifts.length < 2) continue;
+    const mismatch = movementMismatchForRows(state.movementCounts, day.tactic.shifts[0] || [], day.tactic.shifts[1] || []);
+    if (mismatch) {
+      state.status = "fallback";
+      state.enforcedMovementSlots = false;
+      state.fallbackReason = `The final bounded assignment deviated from the selected movement slots by ${mismatch} slot unit(s); the validated flexible transition is shown instead.`;
+    }
+  }
+
+  // SG-21 — independent transition planning and operational validation. The
+  // complete day context is used even when only one shift was selected, because
+  // the handover depends on both sides. A day with only one shift has no
+  // supported transition boundary and its manual Switch schedule is preserved.
+  const transitionPlans = new Map<string, ReturnType<typeof planHyroxTransition>>();
+  for (const date of scopedDates) {
+    const day = workingByDate.get(date)!;
+    if (!switchScheduleSupported || day.tactic.shifts.length < 2) continue;
+    if (day.tactic.shifts.length > 2) {
+      problems.push(problem(
+        "transition-unsupported-shift-count",
+        `${date}: this legacy day contains ${day.tactic.shifts.length} shift rows. Automatic Switch generation supports only the existing Shift 1 → Shift 2 boundary and cannot safely determine ownership of rows or instructions for later transitions, so nothing was generated for this day.`,
+        { date }
+      ));
+      continue;
+    }
+    const timing = { ...(config.workload?.timing || {}), ...((config.workload?.dayOverrides || {})[date] || {}) };
+    const plan = planHyroxTransition({
+      date,
+      stations,
+      shootingIndexes,
+      shift1: day.tactic.shifts[0] || [],
+      shift2: day.tactic.shifts[1] || [],
+      jumpers: [...(prepared.jumperByDate.get(date) || [])].sort(),
+      breaks: day.tactic.breaks,
+      handoverTime: timing.handoverTime,
+      preferredPattern: preferredTransitionPatternFor(date, day.tactic.shifts[0] || [], day.tactic.shifts[1] || []),
+    });
+    transitionPlans.set(date, plan);
+    // Independent transition-context hard validation. Final operational chains
+    // include locked and unselected-shift facts. Generated-scope assignments must
+    // remain eligible; fixed out-of-scope facts are not reclassified as eligible,
+    // but their roster identity, availability, jumper exclusion and explicit
+    // station qualification still cannot be bypassed.
+    const transitionHardSeen = new Set<string>();
+    const transitionHardProblem = (code: string, message: string, stationIndex: number, subject: string) => {
+      const key = `${code}|${stationIndex}|${subject}|${message}`;
+      if (transitionHardSeen.has(key)) return;
+      transitionHardSeen.add(key);
+      problems.push(problem(code, `${date}: ${message}`, { date, stationIndex, subject }));
+    };
+    const dayJumpers = prepared.jumperByDate.get(date) || new Set<string>();
+    for (const shift of [0, 1]) {
+      const rows = day.tactic.shifts[shift] || [];
+      const seenAt = new Map<string, number>();
+      for (const stationIndex of shootingIndexes) {
+        const row = rows.find((entry) => conceptualStationIndex(stations, entry.station) === stationIndex);
+        const rowTags = (row?.photographers || []).map(cleanTag).filter(Boolean);
+        const rowCounts = new Map<string, number>();
+        for (const tag of rowTags) rowCounts.set(tag, (rowCounts.get(tag) || 0) + 1);
+        for (const tag of [...new Set(rowTags)]) {
+          const cfg = prepared.photoCfg.get(tag);
+          if ((rowCounts.get(tag) || 0) > 1) {
+            transitionHardProblem("transition-duplicate-primary", `${tag} is listed more than once at ${stations[stationIndex]} in Shift ${shift + 1}; duplicate primary coverage cannot be counted safely.`, stationIndex, tag);
+          }
+          const priorStation = seenAt.get(tag);
+          if (priorStation !== undefined && priorStation !== stationIndex) {
+            transitionHardProblem("transition-simultaneous-primary", `${tag} is assigned to both ${stations[priorStation]} and ${stations[stationIndex]} in Shift ${shift + 1}; one photographer cannot cover two primary stations.`, stationIndex, tag);
+          }
+          seenAt.set(tag, stationIndex);
+          if (dayJumpers.has(tag)) {
+            transitionHardProblem("transition-jumper-primary", `${tag} is in the confirmed Daily Jumper Pool but appears as a primary photographer in the complete Shift 1 → Shift 2 transition context.`, stationIndex, tag);
+          }
+          if (!cfg) {
+            transitionHardProblem("transition-unknown-primary-photographer", `${tag} appears in the complete transition context but is not in the current roster generation configuration, so availability and qualification cannot be proven.`, stationIndex, tag);
+          } else if (!cfg.eligible && scopeCellSet.has(cellKey(date, shift, stationIndex))) {
+            transitionHardProblem("transition-ineligible-photographer", `${tag} is not eligible for generation but appears in a generated transition-scope assignment.`, stationIndex, tag);
+          }
+          if (cfg?.unavailable.includes(unitKey(date, shift))) {
+            transitionHardProblem("transition-availability", `${tag} appears in Shift ${shift + 1} despite being marked unavailable for that shift.`, stationIndex, tag);
+          }
+          if (cfg?.allowedStations !== null && cfg && !cfg.allowedStations.includes(stationIndex)) {
+            transitionHardProblem("transition-qualification", `${tag} appears at a station outside the explicit qualification restriction in the complete transition context.`, stationIndex, tag);
+          }
+        }
+      }
+    }
+    for (const issue of plan.issues) {
+      problems.push(problem(
+        issue.code.startsWith("transition-") ? issue.code : `transition-${issue.code}`,
+        `${date}: ${issue.message}`,
+        { date, stationIndex: issue.stationIndex, subject: issue.subject }
+      ));
+    }
+  }
+  if (problems.length) {
+    return { ok: false, problems, cells: [], hyrox: [], changedDates: [], summary, resultFingerprint: "" };
+  }
+
+  const patternSummaryFor = (state: DayPatternState | undefined, plan?: ReturnType<typeof planHyroxTransition>): RotationTransitionPatternSummary | undefined => {
+    if (!state) return undefined;
+    const selection = state.selection;
+    const analysis = selection?.analysis;
+    return {
+      status: state.status,
+      staffingProfile: state.profile ? `${patternProfileKey(state.profile)} · ${state.profile.jumpers} jumpers` : undefined,
+      patternId: selection?.pattern.id,
+      patternLabel: selection?.pattern.label,
+      patternSource: selection?.pattern.source,
+      patternCodes: selection ? [...selection.pattern.groups]
+        .sort((a, b) => a.jumperLane - b.jumperLane || a.laneSequence - b.laneSequence || a.referenceStartStage - b.referenceStartStage || a.code.localeCompare(b.code))
+        .map((group) => group.code) : undefined,
+      candidateCount: selection?.candidates,
+      exactStaffing: analysis?.exactStaffing,
+      referenceCoverageValid: analysis?.coverageValid,
+      exchangeGroups: analysis?.exchangeGroups,
+      initialJumperUtilization: analysis?.initialJumperUtilization,
+      availableJumpers: state.profile?.jumpers,
+      followUpGroups: analysis?.followUpGroups,
+      maxStationsPerGroup: analysis?.maxStationsPerGroup,
+      batchedPhotographers: analysis?.batchedPhotographers,
+      dependencyStages: analysis?.dependencyStages,
+      enforcedMovementSlots: state.enforcedMovementSlots,
+      fallbackReason: state.fallbackReason,
+      selectionNote: state.selectionNote,
+      executionNote: plan?.patternExecutionNote,
+      analysisIssues: analysis?.issues.slice(0, 5),
+    };
+  };
+
+  summary.transitions = [];
+  for (const [date, plan] of [...transitionPlans.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const day = workingByDate.get(date)!;
+    const beforeGroups = JSON.parse(JSON.stringify(day.tactic.switchGroups || [])) as HyroxSwitchGroup[];
+    const beforeNote = day.tactic.switchNote || "";
+    const unchangedSchedule = canon(beforeGroups) === canon(plan.switchGroups) && beforeNote === (plan.switchNote || "");
+    day.tactic.switchGroups = JSON.parse(JSON.stringify(plan.switchGroups)) as HyroxSwitchGroup[];
+    if (plan.switchNote) day.tactic.switchNote = plan.switchNote;
+    else delete day.tactic.switchNote;
+    const usedJumpers = [...new Set(plan.cycles.map((cycle) => cycle.jumper).filter((tag): tag is string => !!tag))].sort();
+    summary.transitions.push({
+      date,
+      availableJumpers: [...(prepared.jumperByDate.get(date) || [])].sort(),
+      usedJumpers,
+      photographersTransitioning: plan.metrics.photographersTransitioning,
+      transitionCycles: plan.metrics.cycleCount,
+      closedCycles: plan.metrics.closedCycleCount,
+      openPaths: plan.metrics.openPathCount,
+      parallelStarts: plan.metrics.parallelStartCount,
+      maxConcurrentJumpers: plan.metrics.maxConcurrentJumpers,
+      initialJumperUtilization: plan.metrics.initialJumperUtilization,
+      structuralInitialJumperTarget: plan.metrics.structuralInitialJumperTarget,
+      plannedInitialJumperUtilization: plan.metrics.plannedInitialJumperUtilization,
+      initialJumperIdleReasons: plan.initialJumperIdleReasons,
+      longestChainStages: plan.metrics.longestChainStages,
+      longChainCount: plan.metrics.longChainCount,
+      makespanStages: plan.metrics.makespanStages,
+      maxJumperStages: plan.metrics.maxJumperStages,
+      jumperLoadImbalanceStages: plan.metrics.jumperLoadImbalanceStages,
+      maxJumperComplexity: plan.metrics.maxJumperComplexity,
+      jumperComplexityImbalance: plan.metrics.jumperComplexityImbalance,
+      coverageConflicts: plan.metrics.coverageConflictCount,
+      completeness: plan.completeness,
+      replacesExistingSchedule: !unchangedSchedule && (beforeGroups.length > 0 || !!beforeNote),
+      warnings: [...plan.warnings],
+      assumptions: plan.assumptions.map((assumption) =>
+        `${assumption.station}: Shift 1 ${assumption.assigned} assigned, Shift 2 ${assumption.shift2Assigned} assigned, minimum active ${assumption.minimumActive}, estimated on break ${assumption.estimatedOnBreak}. ${assumption.basis}`
+      ),
+      groups: JSON.parse(JSON.stringify(plan.switchGroups)) as HyroxSwitchGroup[],
+      switchNote: plan.switchNote || undefined,
+      existingGroups: beforeGroups,
+      existingSwitchNote: beforeNote || undefined,
+      pattern: patternSummaryFor(patternStates.get(date), plan),
+    });
+  }
+
+  // Workload row reasons consume switch-schedule presence as advisory context.
+  // Recompute the display analysis after generated Switch rows exist; the numeric
+  // fairness metrics are unaffected, row-facing explanations now match
+  // the exact proposal document rather than the pre-transition assignment draft.
+  summary.workloadIntelligence = calculateHyroxWorkload(analysisEvent(), {
+    config: config.workload,
+    participation,
+    scopeUnits: analysisScopeUnits,
+  });
+
   // Workload and soft-preference summary over the final selected scope.
   const primaryInScope = new Map<string, number>();
   const generatedInScope = new Map<string, number>();
@@ -1884,6 +2724,7 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
   let unchangedCells = 0;
   const affectedPublished = new Set<string>();
   const equipment = { green: 0, yellow: 0, red: 0, na: 0 };
+  const equipmentWarnings: RotationEquipmentWarning[] = [];
 
   for (const cell of cells) {
     targetSlots += cell.targetSlots;
@@ -1903,6 +2744,16 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
       for (const tag of cell.after) {
         const fit = fitForTag(tag, cell.stationIndex);
         equipment[fit === "na" ? "na" : fit]++;
+        if (fit === "yellow" || fit === "red") {
+          equipmentWarnings.push({
+            date: cell.date,
+            shift: cell.shift,
+            stationIndex: cell.stationIndex,
+            station: cell.station,
+            tag,
+            fit,
+          });
+        }
       }
     }
   }
@@ -1985,6 +2836,7 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
   summary.soft.equipmentYellow = equipment.yellow;
   summary.soft.equipmentRed = equipment.red;
   summary.soft.equipmentUnknown = equipment.na;
+  summary.equipmentWarnings = equipmentWarnings;
   summary.workload = [...prepared.rosterIndex.keys()]
     .map((tag) => ({
       tag,
@@ -2012,6 +2864,11 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     })),
     createdShifts: summary.createdShifts,
     jumpers: [...prepared.jumperByDate.entries()].map(([date, tags]) => [date, [...tags].sort()]).sort(),
+    transitions: (summary.transitions || []).map((transition) => ({
+      date: transition.date,
+      groups: transition.groups,
+      switchNote: transition.switchNote || "",
+    })),
   }));
 
   return {
