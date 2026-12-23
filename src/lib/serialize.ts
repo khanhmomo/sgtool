@@ -1,5 +1,6 @@
 import type { EventDTO, FileDTO, TemplateDTO, UserDTO } from "@/types";
 import { hyroxDayKey, stripTacticScopeMeta, tacticDayKey, withTacticScopeMeta } from "./tactic-meta";
+import { stripHyroxSwitchSchedulingMetadata } from "./hyrox-switch";
 import { normalizeTheme } from "./theme";
 
 function j<T>(x: T): T {
@@ -181,9 +182,16 @@ export function serializePublicEvent(doc: any): EventDTO {
       .filter((d) => d.published && (!eventStart || (d.date >= eventStart && (!eventEnd || d.date <= eventEnd))))
       .map((d) => {
         const stripped = stripPublicTacticMeta(d);
-        // The daily jumper pool is a TL planning constraint, not photographer-facing
-        // tactic content. Persisted cover/LS assignments remain untouched.
+        // The daily jumper pool and generated dependency-stage metadata are TL
+        // planning facts, not photographer-facing tactic content. Persisted
+        // operational rows remain untouched inside the authenticated workspace.
         delete stripped.jumpers;
+        if (stripped.tactic?.switchGroups) {
+          stripped.tactic = {
+            ...stripped.tactic,
+            switchGroups: stripped.tactic.switchGroups.map(stripHyroxSwitchSchedulingMetadata),
+          };
+        }
         return stripped;
       }),
     // KMZ import candidates are TL working data until promoted to positions.

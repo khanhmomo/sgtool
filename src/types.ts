@@ -238,6 +238,19 @@ export interface HyroxSwitchGroup {
       parsing label text. */
   startJumper?: string;
   releaseJumper?: string;
+  /** Generated scheduling metadata. startStage/endStage are dependency-stage
+      initiation/final-arrival facts, not clock times. startAfterGroupIds lists
+      only actual jumper-release prerequisites for initiating this group; release
+      relationships within a simultaneous multi-jumper exchange are represented
+      separately by jumperReleasedByGroupId and are not start dependencies. */
+  startStage?: number;
+  endStage?: number;
+  startAfterGroupIds?: string[];
+  /** Group whose final arrival releases this row's initiating jumper, plus the
+      stage of that actual release event. For an independent closed row this is
+      the row itself; for a segmented exchange it is normally another segment. */
+  jumperReleasedByGroupId?: string;
+  jumperReleasedAtStage?: number;
   separator?: boolean; // named divider row between groups (e.g. "Round 2") — no photographers
 }
 

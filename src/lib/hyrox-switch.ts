@@ -41,6 +41,51 @@ export function switchJumperEndpointLabel(group: Pick<HyroxSwitchGroup, "photogr
   return compact ? `${release} released` : `Final arrival releases Jumper ${release}`;
 }
 
+/** True when a row carries generated dependency-stage provenance. Rows with no
+    such fields are treated as legacy/manual content and keep compatibility
+    validation; rows in a scheduling-aware document use stable causal links. */
+export function hasHyroxSwitchSchedulingMetadata(group: HyroxSwitchGroup): boolean {
+  return group.startStage !== undefined
+    || group.endStage !== undefined
+    || group.startAfterGroupIds !== undefined
+    || group.jumperReleasedByGroupId !== undefined
+    || group.jumperReleasedAtStage !== undefined;
+}
+
+/** Stable serialized prerequisites for starting a group. This deliberately has
+    no jumper-name fallback: independent closed rows often reuse the same jumper
+    later, and matching names alone reverses the dependency direction. Invalid
+    or incomplete timing references are omitted here and reported by validation. */
+export function hyroxSwitchStartDependencies(group: HyroxSwitchGroup, groups: HyroxSwitchGroup[]): { id: string; name: string; jumper: string }[] {
+  const startJumper = String(group.startJumper || "").trim();
+  if (group.separator || !startJumper || !Array.isArray(group.startAfterGroupIds)) return [];
+  const byId = new Map(groups.filter((candidate) => !candidate.separator).map((candidate) => [candidate.id, candidate]));
+  const out: { id: string; name: string; jumper: string }[] = [];
+  const seen = new Set<string>();
+  for (const dependencyId of group.startAfterGroupIds) {
+    const dependency = byId.get(dependencyId);
+    if (!dependency || seen.has(dependencyId) || dependencyId === group.id) continue;
+    seen.add(dependencyId);
+    if (String(dependency.releaseJumper || "").trim() !== startJumper) continue;
+    if (typeof dependency.endStage !== "number" || typeof group.startStage !== "number" || dependency.endStage > group.startStage) continue;
+    out.push({ id: dependency.id, name: dependency.name || dependency.id, jumper: startJumper });
+  }
+  return out;
+}
+
+/** Generated dependency-stage facts describe one exact scheduler output. Manual
+    structural edits or copying a day can invalidate them, so editable surfaces
+    strip them rather than silently retaining stale operational dependencies. */
+export function stripHyroxSwitchSchedulingMetadata(group: HyroxSwitchGroup): HyroxSwitchGroup {
+  const copy = { ...group };
+  delete copy.startStage;
+  delete copy.endStage;
+  delete copy.startAfterGroupIds;
+  delete copy.jumperReleasedByGroupId;
+  delete copy.jumperReleasedAtStage;
+  return copy;
+}
+
 /** Primary-station ownership for one shift. External LS rows are not primary
     Switch stations and therefore cannot supply Shift 1 origin labels. */
 export function hyroxPrimaryStationPeople(shift: HyroxStationPlan[] | undefined): Map<string, string> {
@@ -198,10 +243,14 @@ export function hyroxSwitchScheduleWarnings(day: Pick<HyroxDayPlan, "tactic" | "
       warnings.add(`${groupLabel} does not show where released jumper ${releaseJumper} is providing temporary coverage.`);
       continue;
     }
-    const coveringRow = groups.find((candidate) =>
-      String(candidate.startJumper || "").trim() === releaseJumper
-      && String(candidate.stations?.[0] || "").trim() === endpointStation
-    );
+    const coveringRow = groups.find((candidate) => {
+      // Generated scheduling-aware releasing rows use the stable causal release
+      // link; the name/station fallback is for legacy rows or rows whose
+      // provenance was intentionally stripped by a manual structural edit.
+      if (hasHyroxSwitchSchedulingMetadata(group) && (!group.id || String(candidate.jumperReleasedByGroupId || "").trim() !== group.id)) return false;
+      return String(candidate.startJumper || "").trim() === releaseJumper
+        && String(candidate.stations?.[0] || "").trim() === endpointStation;
+    });
     if (!coveringRow) {
       warnings.add(`${groupLabel} releases jumper ${releaseJumper} at ${endpointStation}, but no row shows ${releaseJumper} starting temporary coverage at that station.`);
     }

@@ -4,6 +4,7 @@ import { defaultHyroxTactic, hyroxStationsForType } from "@/lib/hyrox-stations";
 import { expandPatternMovementSlots, patternById } from "@/lib/hyrox-patterns";
 import {
   generateHyroxRotation,
+  hyroxDayContentEqual,
   rotationBasisFingerprint,
   type RotationConfig,
 } from "@/lib/hyrox-rotation";
@@ -131,6 +132,30 @@ describe("HYROX deterministic rotation generator", () => {
     expect(out.tactic.shifts[0][4].breaks).toEqual([{ start: "10:00", end: "10:30" }]);
     expect(out.tactic.breaks).toEqual(d.tactic.breaks);
     expect(result.summary.affectedPublishedDays).toEqual([D1]);
+  });
+
+  it("does not treat generated dependency-stage provenance as an operational switch-schedule change", () => {
+    const before = day(D1, 2);
+    const after = day(D1, 2);
+    const row = {
+      id: "swg-1",
+      name: "Group 1 — Jumper GG",
+      photographers: ["AA", "BB", "GG"],
+      stations: ["SkiErg", "Sled Push", "SkiErg"],
+      startJumper: "GG",
+      releaseJumper: "GG",
+    };
+    before.tactic.switchGroups = [row];
+    after.tactic.switchGroups = [{
+      ...row,
+      startStage: 0,
+      endStage: 2,
+      jumperReleasedByGroupId: row.id,
+      jumperReleasedAtStage: 2,
+    }];
+    expect(hyroxDayContentEqual(before, after)).toBe(true);
+    after.tactic.switchGroups[0].stations = ["SkiErg", "Sled Pull", "SkiErg"];
+    expect(hyroxDayContentEqual(before, after)).toBe(false);
   });
 
   it("reduces consecutive-day station repetition across multi-day scopes", () => {

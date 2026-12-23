@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HyroxStationPlan } from "@/types";
 import { planHyroxTransition, validateHyroxSwitchCompleteness, type TransitionPreferredPattern } from "@/lib/hyrox-transition";
-import { autoPopulateHyroxSwitchStationLabels, hyroxPrimaryStationPeople, hyroxSwitchScheduleWarnings, switchPositionMembers } from "@/lib/hyrox-switch";
+import { autoPopulateHyroxSwitchStationLabels, hyroxPrimaryStationPeople, hyroxSwitchScheduleWarnings, hyroxSwitchStartDependencies, stripHyroxSwitchSchedulingMetadata, switchPositionMembers } from "@/lib/hyrox-switch";
 
 const STATIONS = [
   "SkiErg", "Sled Push", "Sled Pull", "Burpees", "Rowing", "Farmers Carry",
@@ -43,6 +43,23 @@ function plan(input: {
     handoverTime: input.handoverTime,
     preferredPattern: input.preferredPattern,
   });
+}
+
+/** Independent two-station reciprocal exchanges used by the dependency-graph
+    regression scenarios. pairCount is capped at five so every fixture uses
+    distinct station indexes from the existing test station list. */
+function reciprocalPairInput(pairCount: number) {
+  const shift1: [number, string[]][] = [];
+  const shift2: [number, string[]][] = [];
+  const shootingIndexes: number[] = [];
+  for (let index = 0; index < pairCount; index++) {
+    const firstStation = index * 2;
+    const secondStation = firstStation + 1;
+    shift1.push([firstStation, [`A${index + 1}`]], [secondStation, [`B${index + 1}`]]);
+    shift2.push([firstStation, [`B${index + 1}`]], [secondStation, [`A${index + 1}`]]);
+    shootingIndexes.push(firstStation, secondStation);
+  }
+  return { shift1, shift2, shootingIndexes };
 }
 
 describe("SG-21 HYROX transition planner regression scenarios", () => {
@@ -113,6 +130,167 @@ describe("SG-21 HYROX transition planner regression scenarios", () => {
     expect(new Set(result.cycles.map((cycle) => cycle.jumper))).toEqual(new Set(["J1", "J2"]));
     expect(result.metrics.parallelStartCount).toBe(2);
     expect(result.switchGroups.some((group) => group.separator && /PARALLEL START/.test(group.name))).toBe(true);
+  });
+
+  it("serializes four independent closed exchanges as simultaneous rows without cross-group dependencies", () => {
+    const fixture = reciprocalPairInput(4);
+    const result = plan({ ...fixture, jumpers: ["BIC", "NNG", "NP", "NTA"] });
+    expect(result.ok, JSON.stringify(result.issues)).toBe(true);
+    const rowsOut = result.switchGroups.filter((group) => !group.separator);
+    expect(rowsOut).toHaveLength(4);
+    expect(rowsOut.every((group) => group.startStage === 0)).toBe(true);
+    expect(new Set(rowsOut.map((group) => group.startJumper))).toEqual(new Set(["BIC", "NNG", "NP", "NTA"]));
+    for (const group of rowsOut) {
+      expect(group.jumperReleasedByGroupId).toBe(group.id);
+      expect(group.jumperReleasedAtStage).toBe(group.endStage);
+      expect(group.startAfterGroupIds || []).toEqual([]);
+      expect(hyroxSwitchStartDependencies(group, rowsOut)).toEqual([]);
+    }
+    expect(result.completeness.complete, JSON.stringify(result.completeness.issues)).toBe(true);
+  });
+
+  it("serializes a fifth follow-up reuse as a one-directional stable dependency on the actual releasing group", () => {
+    const fixture = reciprocalPairInput(5);
+    const result = plan({ ...fixture, jumpers: ["BIC", "NNG", "NP", "NTA"] });
+    expect(result.ok, JSON.stringify(result.issues)).toBe(true);
+    const rowsOut = result.switchGroups.filter((group) => !group.separator);
+    expect(rowsOut).toHaveLength(5);
+    const initialRows = rowsOut.filter((group) => group.startStage === 0);
+    const followUpRows = rowsOut.filter((group) => (group.startStage || 0) > 0);
+    expect(initialRows).toHaveLength(4);
+    expect(followUpRows).toHaveLength(1);
+    expect(new Set(initialRows.map((group) => group.startJumper)).size).toBe(4);
+
+    const followUp = followUpRows[0];
+    const dependencyIds = followUp.startAfterGroupIds || [];
+    expect(dependencyIds).toHaveLength(1);
+    expect(new Set(dependencyIds).size).toBe(dependencyIds.length);
+    const releasing = rowsOut.find((group) => group.id === dependencyIds[0]);
+    expect(releasing).toBeTruthy();
+    expect(releasing?.startStage).toBe(0);
+    expect(releasing?.startJumper).toBe(followUp.startJumper);
+    expect(releasing?.releaseJumper).toBe(followUp.startJumper);
+    expect(releasing?.endStage).toBeLessThanOrEqual(followUp.startStage || 0);
+    expect(releasing?.startAfterGroupIds || []).toEqual([]);
+    expect(hyroxSwitchStartDependencies(followUp, rowsOut)).toEqual([{
+      id: releasing?.id,
+      name: releasing?.name,
+      jumper: followUp.startJumper,
+    }]);
+    expect(hyroxSwitchStartDependencies(releasing!, rowsOut)).toEqual([]);
+    expect(rowsOut.filter((group) => hyroxSwitchStartDependencies(group, rowsOut).length)).toHaveLength(1);
+
+    const independent = validateHyroxSwitchCompleteness({
+      date: "2026-06-20",
+      stations: STATIONS,
+      shootingIndexes: fixture.shootingIndexes,
+      shift1: rows(fixture.shift1),
+      shift2: rows(fixture.shift2),
+      jumpers: ["BIC", "NNG", "NP", "NTA"],
+      switchGroups: result.switchGroups,
+    });
+    expect(independent.complete, JSON.stringify(independent.issues)).toBe(true);
+    expect(independent.coveredCount).toBe(independent.expectedCount);
+  });
+
+  it("never infers a start dependency solely because another row shares the same jumper identity", () => {
+    const earlier = {
+      id: "manual-earlier",
+      name: "Group 4 — Jumper NTA",
+      photographers: ["AA", "BB", "NTA"],
+      stations: [STATIONS[0], STATIONS[1], STATIONS[0]],
+      startJumper: "NTA",
+      releaseJumper: "NTA",
+    };
+    const later = {
+      id: "manual-later",
+      name: "Group 5 — Jumper NTA",
+      photographers: ["CC", "DD", "NTA"],
+      stations: [STATIONS[2], STATIONS[3], STATIONS[2]],
+      startJumper: "NTA",
+      releaseJumper: "NTA",
+    };
+    expect(hyroxSwitchStartDependencies(earlier, [earlier, later])).toEqual([]);
+    expect(hyroxSwitchStartDependencies(later, [earlier, later])).toEqual([]);
+  });
+
+  it("chains reuse of one jumper across three sequential groups without reverse or transitive dependencies", () => {
+    const fixture = reciprocalPairInput(3);
+    const result = plan({ ...fixture, jumpers: ["NTA"] });
+    expect(result.ok, JSON.stringify(result.issues)).toBe(true);
+    const rowsOut = result.switchGroups.filter((group) => !group.separator);
+    expect(rowsOut).toHaveLength(3);
+    expect(rowsOut.map((group) => group.startJumper)).toEqual(["NTA", "NTA", "NTA"]);
+    expect(rowsOut.map((group) => group.startStage)).toEqual([0, 2, 4]);
+    expect(rowsOut[0].startAfterGroupIds || []).toEqual([]);
+    expect(rowsOut[1].startAfterGroupIds).toEqual([rowsOut[0].id]);
+    expect(rowsOut[2].startAfterGroupIds).toEqual([rowsOut[1].id]);
+    expect(rowsOut[0].startAfterGroupIds || []).not.toContain(rowsOut[2].id);
+    expect(hyroxSwitchStartDependencies(rowsOut[2], rowsOut).map((dependency) => dependency.id)).toEqual([rowsOut[1].id]);
+  });
+
+  it("rejects circular, self, duplicated, missing and concurrent serialized jumper dependencies", () => {
+    const fixture = reciprocalPairInput(3);
+    const valid = plan({ ...fixture, jumpers: ["NTA"] });
+    expect(valid.ok, JSON.stringify(valid.issues)).toBe(true);
+    const validRows = valid.switchGroups.filter((group) => !group.separator);
+    const cloneRows = () => JSON.parse(JSON.stringify(validRows)) as typeof validRows;
+    const base = {
+      date: "2026-06-20",
+      stations: STATIONS,
+      shootingIndexes: fixture.shootingIndexes,
+      shift1: rows(fixture.shift1),
+      shift2: rows(fixture.shift2),
+      jumpers: ["NTA"],
+    };
+
+    const circularRows = cloneRows();
+    circularRows[0].startAfterGroupIds = [circularRows[2].id];
+    circularRows[2].startAfterGroupIds = [circularRows[0].id];
+    const circular = validateHyroxSwitchCompleteness({ ...base, switchGroups: circularRows });
+    expect(circular.complete).toBe(false);
+    expect(circular.issues.some((issue) => issue.code === "transition-dependency-circular-start-dependency")).toBe(true);
+    expect(circular.issues.some((issue) => issue.code === "transition-dependency-future-group")).toBe(true);
+
+    const selfRows = cloneRows();
+    selfRows[1].startAfterGroupIds = [selfRows[1].id];
+    const self = validateHyroxSwitchCompleteness({ ...base, switchGroups: selfRows });
+    expect(self.issues.some((issue) => issue.code === "transition-dependency-self-dependency")).toBe(true);
+
+    const duplicatedRows = cloneRows();
+    duplicatedRows[1].startAfterGroupIds = [duplicatedRows[0].id, duplicatedRows[0].id];
+    const duplicated = validateHyroxSwitchCompleteness({ ...base, switchGroups: duplicatedRows });
+    expect(duplicated.issues.some((issue) => issue.code === "transition-dependency-duplicate-dependency")).toBe(true);
+
+    const missingRows = cloneRows();
+    delete missingRows[1].startAfterGroupIds;
+    const missing = validateHyroxSwitchCompleteness({ ...base, switchGroups: missingRows });
+    expect(missing.issues.some((issue) => issue.code === "transition-dependency-missing-reuse-dependency" && issue.subject === "NTA")).toBe(true);
+
+    const concurrentRows = cloneRows();
+    concurrentRows[1].startStage = 0;
+    const concurrent = validateHyroxSwitchCompleteness({ ...base, switchGroups: concurrentRows });
+    expect(concurrent.issues.some((issue) => issue.code === "transition-dependency-concurrent-jumper-use" && issue.subject === "NTA")).toBe(true);
+  });
+
+  it("keeps manually edited rows without provenance in legacy compatibility mode instead of blocking them as malformed generated rows", () => {
+    const fixture = reciprocalPairInput(3);
+    const generated = plan({ ...fixture, jumpers: ["NTA"] });
+    expect(generated.ok, JSON.stringify(generated.issues)).toBe(true);
+    const strippedRows = generated.switchGroups
+      .filter((group) => !group.separator)
+      .map(stripHyroxSwitchSchedulingMetadata);
+    const manual = validateHyroxSwitchCompleteness({
+      date: "2026-06-20",
+      stations: STATIONS,
+      shootingIndexes: fixture.shootingIndexes,
+      shift1: rows(fixture.shift1),
+      shift2: rows(fixture.shift2),
+      jumpers: ["NTA"],
+      switchGroups: strippedRows,
+    });
+    expect(manual.complete, JSON.stringify(manual.issues)).toBe(true);
+    expect(manual.issues.some((issue) => issue.code.startsWith("transition-dependency-"))).toBe(false);
   });
 
   it("represents unequal staffing as an open handover path with an explicit terminal station", () => {
@@ -212,6 +390,12 @@ describe("SG-21 HYROX transition planner regression scenarios", () => {
       expect(row.releaseJumper).toBeTruthy();
       expect(row.startJumper).not.toBe(row.releaseJumper);
       expect(row.photographers[row.photographers.length - 1]).toBe(row.releaseJumper);
+      expect(row.startStage).toBe(0);
+      expect(row.startAfterGroupIds || []).toEqual([]);
+      expect(row.jumperReleasedByGroupId).toBeTruthy();
+      expect(row.jumperReleasedByGroupId).not.toBe(row.id);
+      expect(rowsOut.some((candidate) => candidate.id === row.jumperReleasedByGroupId)).toBe(true);
+      expect(hyroxSwitchStartDependencies(row, rowsOut)).toEqual([]);
     }
   });
 

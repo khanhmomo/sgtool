@@ -7,7 +7,7 @@ import { cn, fmtDate, uid, dateRangeYmd } from "@/lib/utils";
 import { BREAK_TPL_CATEGORY, breakTemplateSummary, normBreakTables, parseBreakTemplate } from "@/lib/hyrox-breaks";
 import { isExternalHyroxStation as isExternal } from "@/lib/hyrox-analysis";
 import { normalizeJumperPool } from "@/lib/hyrox-jumpers";
-import { alignedBatchMembers, autoPopulateHyroxSwitchStationLabels, hyroxPrimaryStationPeople, hyroxSwitchScheduleWarnings, switchJumperEndpointLabel, switchPositionMembers } from "@/lib/hyrox-switch";
+import { alignedBatchMembers, autoPopulateHyroxSwitchStationLabels, hyroxPrimaryStationPeople, hyroxSwitchScheduleWarnings, stripHyroxSwitchSchedulingMetadata, switchJumperEndpointLabel, switchPositionMembers } from "@/lib/hyrox-switch";
 import {
   blankHyroxStation as blankStation,
   defaultHyroxTactic as defaultTactic,
@@ -1091,7 +1091,7 @@ export default function HyroxTactic({ event, patch, setEvent, saving, writeClien
     if (!src || fromDate === activeDate) return;
     const cloned: HyroxTactic = JSON.parse(JSON.stringify(src.tactic));
     // Fresh ids so edits to cloned switch groups never touch the source day
-    cloned.switchGroups = cloned.switchGroups.map((g) => ({ ...g, id: uid() }));
+    cloned.switchGroups = cloned.switchGroups.map((g) => stripHyroxSwitchSchedulingMetadata({ ...g, id: uid() }));
     touch(cloned, "bulk");
   };
 
@@ -1122,19 +1122,23 @@ export default function HyroxTactic({ event, patch, setEvent, saving, writeClien
     });
 
   const addGroup = () =>
-    touch({ ...tactic, switchGroups: [...tactic.switchGroups, { id: uid(), name: `Group ${tactic.switchGroups.length + 1}`, photographers: [""] }] });
+    touch({ ...tactic, switchGroups: [...tactic.switchGroups.map(stripHyroxSwitchSchedulingMetadata), { id: uid(), name: `Group ${tactic.switchGroups.length + 1}`, photographers: [""] }] });
   /** Insert a named separator row (e.g. "Round 2") above the row with id `beforeId` — or at the end when omitted */
   const addSeparator = (beforeId?: string) => {
     const sep: HyroxSwitchGroup = { id: uid(), name: "", photographers: [], separator: true };
     const list = [...tactic.switchGroups];
     const at = beforeId ? list.findIndex((g) => g.id === beforeId) : list.length;
     list.splice(at < 0 ? list.length : at, 0, sep);
-    touch({ ...tactic, switchGroups: list });
+    touch({ ...tactic, switchGroups: list.map(stripHyroxSwitchSchedulingMetadata) });
   };
-  const updateGroup = (id: string, p: Partial<HyroxSwitchGroup>) =>
-    touch({ ...tactic, switchGroups: tactic.switchGroups.map((g) => (g.id === id ? { ...g, ...p } : g)) });
+  const updateGroup = (id: string, p: Partial<HyroxSwitchGroup>) => {
+    const structuralKeys: (keyof HyroxSwitchGroup)[] = ["photographers", "stations", "batchMembers", "terminalStation", "startJumper", "releaseJumper", "separator"];
+    const structural = structuralKeys.some((key) => Object.prototype.hasOwnProperty.call(p, key));
+    const nextGroups = tactic.switchGroups.map((g) => (g.id === id ? { ...g, ...p } : g));
+    touch({ ...tactic, switchGroups: structural ? nextGroups.map(stripHyroxSwitchSchedulingMetadata) : nextGroups });
+  };
   const removeGroup = (id: string) =>
-    touch({ ...tactic, switchGroups: tactic.switchGroups.filter((g) => g.id !== id) });
+    touch({ ...tactic, switchGroups: tactic.switchGroups.filter((g) => g.id !== id).map(stripHyroxSwitchSchedulingMetadata) });
 
   // Break schedules indexed by shift — each station owns its break rows
   const breakRows = (si: number, station: string): HyroxBreakRow[] =>

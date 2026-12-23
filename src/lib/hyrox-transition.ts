@@ -10,7 +10,7 @@
  */
 import type { HyroxBreakTable, HyroxStationPlan, HyroxSwitchGroup } from "@/types";
 import { normalizeHyroxStation } from "@/lib/hyrox-stations";
-import { switchPositionMembers } from "@/lib/hyrox-switch";
+import { hasHyroxSwitchSchedulingMetadata, switchPositionMembers } from "@/lib/hyrox-switch";
 
 export interface TransitionCoverageAssumption {
   stationIndex: number;
@@ -113,6 +113,172 @@ function rosterRowsByStation(stations: string[], rows: HyroxStationPlan[], shoot
     }
   }
   return { people, counts, duplicates };
+}
+
+/** Validate serialized dependency-stage facts as a temporal graph. Release
+    links may legitimately form a ring inside a simultaneous segmented exchange,
+    so they are not start dependencies. Only explicit startAfterGroupIds edges
+    are checked for self/future/circular waiting; jumper occupation intervals
+    additionally prevent concurrent reuse before the actual release event. */
+function validateHyroxSwitchDependencyIntegrity(
+  groups: HyroxSwitchGroup[],
+  add: (code: string, message: string, extra?: Partial<TransitionValidationIssue>) => void
+) {
+  const rows = (groups || []).filter((group) => !group.separator);
+  const byId = new Map<string, HyroxSwitchGroup>();
+  const duplicateIds = new Set<string>();
+  for (const row of rows) {
+    if (!row.id) continue;
+    if (byId.has(row.id)) duplicateIds.add(row.id);
+    else byId.set(row.id, row);
+  }
+  for (const id of duplicateIds) {
+    add("transition-dependency-duplicate-group-id", `Switch group id ${id} is duplicated, so stable transition dependencies are ambiguous.`);
+  }
+
+  const schedulingRows = rows.filter((row) => hasHyroxSwitchSchedulingMetadata(row));
+  if (!schedulingRows.length) return;
+
+  const finiteStage = (value: number | undefined): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+  const dependencyEdges = new Map<string, string[]>();
+  const uses: {
+    row: HyroxSwitchGroup;
+    jumper: string;
+    start: number;
+    releaseAt: number;
+    releasedBy: string;
+    dependencyIds: string[];
+  }[] = [];
+
+  for (const row of schedulingRows) {
+    const label = row.name || row.id || "A Switch group";
+    if (!clean(row.id)) {
+      add("transition-dependency-missing-group-id", `${label} carries dependency-stage metadata but no stable group id.`);
+      continue;
+    }
+    const start = row.startStage;
+    const end = row.endStage;
+    if (!finiteStage(start) || !finiteStage(end) || end <= start) {
+      add("transition-dependency-invalid-stage-order", `${label} has missing or impossible dependency-stage timing; initiation must precede final completion.`);
+    }
+
+    const rawDependencyIds = Array.isArray(row.startAfterGroupIds) ? row.startAfterGroupIds.map((id) => String(id || "").trim()).filter(Boolean) : [];
+    if ((row.startAfterGroupIds !== undefined && !Array.isArray(row.startAfterGroupIds)) || (Array.isArray(row.startAfterGroupIds) && row.startAfterGroupIds.some((id) => !String(id || "").trim()))) {
+      add("transition-dependency-malformed-metadata", `${label} has malformed start-dependency metadata.`);
+    }
+    const dependencyIds = [...new Set(rawDependencyIds)];
+    if (dependencyIds.length !== rawDependencyIds.length) {
+      add("transition-dependency-duplicate-dependency", `${label} repeats the same start dependency.`);
+    }
+    dependencyEdges.set(row.id, dependencyIds.filter((id) => byId.has(id)));
+    for (const dependencyId of dependencyIds) {
+      const dependency = byId.get(dependencyId);
+      if (dependencyId === row.id) {
+        add("transition-dependency-self-dependency", `${label} cannot depend on itself before starting.`);
+        continue;
+      }
+      if (!dependency) {
+        add("transition-dependency-missing-group", `${label} depends on missing Switch group ${dependencyId}.`);
+        continue;
+      }
+      const dependencyLabel = dependency.name || dependency.id;
+      if (clean(dependency.releaseJumper) !== clean(row.startJumper)) {
+        add(
+          "transition-dependency-not-release-event",
+          `${label} references ${dependencyLabel} as a prerequisite, but that group does not actually release initiating jumper ${clean(row.startJumper) || "(unknown)"}.`,
+          { subject: clean(row.startJumper) || undefined }
+        );
+      }
+      if (!finiteStage(dependency.endStage) || !finiteStage(start)) {
+        add("transition-dependency-missing-schedule-metadata", `${label} or prerequisite ${dependencyLabel} is missing dependency-stage timing.`);
+      } else if (dependency.endStage > start) {
+        add(
+          "transition-dependency-future-group",
+          `${label} cannot wait for ${dependencyLabel}, whose final release completes after ${label} is scheduled to start.`,
+          { subject: clean(row.startJumper) || undefined }
+        );
+      }
+    }
+
+    const startJumper = clean(row.startJumper);
+    if (!startJumper) continue;
+    const releasedBy = clean(row.jumperReleasedByGroupId);
+    const releaseAt = row.jumperReleasedAtStage;
+    if (!releasedBy || !finiteStage(releaseAt)) {
+      add("transition-dependency-missing-release-metadata", `${label} initiates jumper ${startJumper} but does not identify the actual group and stage that release that jumper.`, { subject: startJumper });
+      continue;
+    }
+    const releasingRow = byId.get(releasedBy);
+    if (!releasingRow) {
+      add("transition-dependency-missing-release-group", `${label} says ${startJumper} is released by missing Switch group ${releasedBy}.`, { subject: startJumper });
+    } else {
+      const releasingLabel = releasingRow.name || releasingRow.id;
+      if (clean(releasingRow.releaseJumper) !== startJumper) {
+        add("transition-dependency-incorrect-release-link", `${label} says ${releasingLabel} releases ${startJumper}, but that group's structured release endpoint is ${clean(releasingRow.releaseJumper) || "blank"}.`, { subject: startJumper });
+      }
+      if (finiteStage(releasingRow.endStage) && releasingRow.endStage !== releaseAt) {
+        add("transition-dependency-inconsistent-release-stage", `${label} records ${startJumper}'s release at stage ${releaseAt}, but ${releasingLabel} completes at stage ${releasingRow.endStage}.`, { subject: startJumper });
+      }
+    }
+    if (finiteStage(start) && releaseAt <= start) {
+      add("transition-dependency-invalid-release-order", `${label} releases jumper ${startJumper} at or before that jumper starts coverage.`, { subject: startJumper });
+    }
+    if (finiteStage(start) && releaseAt > start) {
+      uses.push({ row, jumper: startJumper, start, releaseAt, releasedBy, dependencyIds });
+    }
+  }
+
+  const usesByJumper = new Map<string, typeof uses>();
+  for (const use of uses) {
+    const list = usesByJumper.get(use.jumper) || [];
+    list.push(use);
+    usesByJumper.set(use.jumper, list);
+  }
+  const reportedOverlaps = new Set<string>();
+  for (const [jumper, list] of usesByJumper) {
+    list.sort((a, b) => a.start - b.start || a.releaseAt - b.releaseAt || a.row.id.localeCompare(b.row.id));
+    list.forEach((use, index) => {
+      const priors = list.slice(0, index);
+      const overlapping = priors.find((candidate) => use.start < candidate.releaseAt && candidate.start < use.releaseAt);
+      if (overlapping) {
+        const key = [overlapping.row.id, use.row.id].sort().join("|");
+        if (!reportedOverlaps.has(key)) {
+          reportedOverlaps.add(key);
+          add("transition-dependency-concurrent-jumper-use", `${jumper} is used by overlapping Switch groups before the earlier actual release event.`, { subject: jumper });
+        }
+        return;
+      }
+      const immediatePrior = priors
+        .filter((candidate) => candidate.releaseAt <= use.start)
+        .sort((a, b) => b.releaseAt - a.releaseAt || b.start - a.start || a.row.id.localeCompare(b.row.id))[0];
+      if (immediatePrior && !use.dependencyIds.includes(immediatePrior.releasedBy)) {
+        const prerequisite = byId.get(immediatePrior.releasedBy);
+        add(
+          "transition-dependency-missing-reuse-dependency",
+          `${use.row.name || use.row.id} reuses ${jumper} after ${prerequisite?.name || immediatePrior.releasedBy} releases that jumper, but does not serialize that one-directional start dependency.`,
+          { subject: jumper }
+        );
+      }
+    });
+  }
+
+  const visitState = new Map<string, 1 | 2>();
+  let circularReported = false;
+  const visit = (id: string) => {
+    const state = visitState.get(id);
+    if (state === 2) return;
+    if (state === 1) {
+      if (!circularReported) {
+        circularReported = true;
+        add("transition-dependency-circular-start-dependency", "The serialized Switch schedule contains a circular start-dependency relationship; no valid execution order exists.");
+      }
+      return;
+    }
+    visitState.set(id, 1);
+    for (const dependencyId of dependencyEdges.get(id) || []) visit(dependencyId);
+    visitState.set(id, 2);
+  };
+  for (const id of dependencyEdges.keys()) visit(id);
 }
 
 /** Independently cross-check the final serialized Switch rows against the two
@@ -298,6 +464,10 @@ export function validateHyroxSwitchCompleteness(input: SwitchCompletenessInput):
       continue;
     }
     const coveringRow = structuralRows.find((candidate) => {
+      // A scheduling-aware releasing row uses its explicit causal release link.
+      // The station/jumper-name structural fallback remains for rows whose
+      // provenance was absent (legacy) or intentionally stripped by a manual edit.
+      if (hasHyroxSwitchSchedulingMetadata(group) && (!clean(group.id) || clean(candidate.jumperReleasedByGroupId) !== clean(group.id))) return false;
       if (clean(candidate.startJumper) !== releaseJumper) return false;
       return stationIndexOf(input.stations, clean(candidate.stations?.[0])) === releaseStation;
     });
@@ -318,6 +488,8 @@ export function validateHyroxSwitchCompleteness(input: SwitchCompletenessInput):
       }
     }
   }
+
+  validateHyroxSwitchDependencyIntegrity(input.switchGroups || [], add);
 
   for (const [jumper, count] of initiationCounts) {
     const releases = releaseCounts.get(jumper) || 0;
@@ -1830,6 +2002,61 @@ export function planHyroxTransition(input: TransitionPlanInput): TransitionPlan 
   let displayIndex = 0;
   let startCohort = 0;
   const idBase = sanitizeIdPart(input.date);
+  const groupIdByCycle = new Map<TransitionCycle, string>();
+  cycles.forEach((cycle, cycleIndex) => groupIdByCycle.set(cycle, `swg-${idBase}-${cycleIndex + 1}`));
+
+  // A release relationship is causal but is not itself permission to start:
+  // in a simultaneous segmented exchange, each jumper starts before another
+  // segment releases it. Only a later reuse of that already-released jumper is
+  // serialized as a start dependency, using the stable group ID whose final
+  // arrival caused the actual release event.
+  const releaseCauserByCycle = new Map<TransitionCycle, TransitionCycle>();
+  for (const cycle of cycles) {
+    if (!cycle.jumper) continue;
+    let releasingCycle: TransitionCycle | undefined;
+    if (cycle.kind === "segment" && cycle.segmentSetId && cycle.segmentCount) {
+      const previousIndex = (((cycle.segmentIndex || 0) - 1) + cycle.segmentCount) % cycle.segmentCount;
+      releasingCycle = cycles.find((candidate) => candidate.segmentSetId === cycle.segmentSetId && (candidate.segmentIndex || 0) === previousIndex);
+    } else if (cycle.releaseJumper === cycle.jumper) {
+      releasingCycle = cycle;
+    }
+    if (!releasingCycle || releasingCycle.releaseJumper !== cycle.jumper || releasingCycle.endStage !== cycle.jumperReleaseStage) {
+      issues.push({
+        code: "transition-release-link-invalid",
+        message: `${cycle.jumper} does not have a consistent serialized release event; the initiating group, releasing group and release stage do not agree.`,
+        subject: cycle.jumper,
+      });
+      continue;
+    }
+    releaseCauserByCycle.set(cycle, releasingCycle);
+  }
+
+  const startDependencyCycles = new Map<TransitionCycle, TransitionCycle[]>();
+  const jumperUses = cycles
+    .filter((cycle) => cycle.jumper && releaseCauserByCycle.has(cycle))
+    .map((cycle) => ({
+      cycle,
+      jumper: cycle.jumper!,
+      start: cycle.startStage,
+      releaseAt: cycle.jumperReleaseStage,
+    }));
+  const usesByJumper = new Map<string, typeof jumperUses>();
+  for (const use of jumperUses) {
+    const list = usesByJumper.get(use.jumper) || [];
+    list.push(use);
+    usesByJumper.set(use.jumper, list);
+  }
+  for (const list of usesByJumper.values()) {
+    list.sort((a, b) => a.start - b.start || a.releaseAt - b.releaseAt || a.cycle.id.localeCompare(b.cycle.id));
+    list.forEach((use, index) => {
+      const priorUse = list.slice(0, index)
+        .filter((candidate) => candidate.releaseAt <= use.start)
+        .sort((a, b) => b.releaseAt - a.releaseAt || b.start - a.start || a.cycle.id.localeCompare(b.cycle.id))[0];
+      const releasingCycle = priorUse ? releaseCauserByCycle.get(priorUse.cycle) : undefined;
+      if (priorUse && releasingCycle) startDependencyCycles.set(use.cycle, [releasingCycle]);
+    });
+  }
+
   cycles.forEach((cycle, cycleIndex) => {
     if (previousStart !== cycle.startStage) {
       startCohort++;
@@ -1861,7 +2088,7 @@ export function planHyroxTransition(input: TransitionPlanInput): TransitionPlan 
       stations.push(input.stations[releaseStation]);
     }
     const group: HyroxSwitchGroup = {
-      id: `swg-${idBase}-${cycleIndex + 1}`,
+      id: groupIdByCycle.get(cycle) || `swg-${idBase}-${cycleIndex + 1}`,
       name: cycle.jumper
         ? cycle.releaseJumper && cycle.releaseJumper !== cycle.jumper
           ? `Group ${displayIndex} — ${cycle.jumper} starts; releases ${cycle.releaseJumper}`
@@ -1869,9 +2096,20 @@ export function planHyroxTransition(input: TransitionPlanInput): TransitionPlan 
         : `Group ${displayIndex} — Open handover`,
       photographers,
       stations,
+      startStage: cycle.startStage,
+      endStage: cycle.endStage,
     };
     if (cycle.jumper) group.startJumper = cycle.jumper;
     if (cycle.releaseJumper) group.releaseJumper = cycle.releaseJumper;
+    const releaseCauser = releaseCauserByCycle.get(cycle);
+    if (cycle.jumper && releaseCauser) {
+      group.jumperReleasedByGroupId = groupIdByCycle.get(releaseCauser);
+      group.jumperReleasedAtStage = cycle.jumperReleaseStage;
+    }
+    const startDependencies = (startDependencyCycles.get(cycle) || [])
+      .map((dependency) => groupIdByCycle.get(dependency))
+      .filter((id): id is string => !!id);
+    if (startDependencies.length) group.startAfterGroupIds = [...new Set(startDependencies)];
     if (batchMembers.some((list) => list.length)) group.batchMembers = batchMembers;
     if (cycle.open && cycle.terminalStation !== undefined) group.terminalStation = input.stations[cycle.terminalStation];
     switchGroups.push(group);

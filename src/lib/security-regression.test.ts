@@ -91,7 +91,26 @@ describe("serializePublicEvent — publication is enforced server-side", () => {
       ],
       hyrox: [
         { date: "2026-06-20", published: false, jumpers: ["AA"], tactic: { shifts: [] } },
-        { date: "2026-06-21", published: true, jumpers: ["AA"], tactic: { shifts: [] } },
+        {
+          date: "2026-06-21",
+          published: true,
+          jumpers: ["AA"],
+          tactic: {
+            shifts: [],
+            switchGroups: [{
+              id: "swg-public-fixture",
+              name: "Group 1 — Jumper AA",
+              photographers: ["AA"],
+              startJumper: "AA",
+              releaseJumper: "AA",
+              startStage: 0,
+              endStage: 2,
+              startAfterGroupIds: ["swg-internal-prerequisite"],
+              jumperReleasedByGroupId: "swg-public-fixture",
+              jumperReleasedAtStage: 2,
+            }],
+          },
+        },
         { date: "2026-06-22", published: true, jumpers: ["AA"], tactic: { shifts: [] } },
       ],
       preSpots: [{ id: "internal-pre-spot", name: "Unpromoted KMZ candidate" }],
@@ -107,6 +126,12 @@ describe("serializePublicEvent — publication is enforced server-side", () => {
     expect(json).not.toContain("outdoor-unpublished-row");
     expect(json).not.toContain("legacy-unpublished-row");
     expect(json).not.toContain("internal-pre-spot");
+    expect(json).not.toContain("startAfterGroupIds");
+    expect(json).not.toContain("startStage");
+    expect(json).not.toContain("endStage");
+    expect(json).not.toContain("jumperReleasedByGroupId");
+    expect(json).not.toContain("jumperReleasedAtStage");
+    expect(json).not.toContain("swg-internal-prerequisite");
     expect(json).toContain("outdoor-published-row");
   });
 

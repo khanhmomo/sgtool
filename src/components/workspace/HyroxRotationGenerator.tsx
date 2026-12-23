@@ -28,7 +28,7 @@ import {
   DEFAULT_DIFFICULTY_MULTIPLIERS,
 } from "@/lib/hyrox-workload";
 import HyroxWorkloadTable from "./HyroxWorkloadTable";
-import { switchPositionMembers } from "@/lib/hyrox-switch";
+import { hyroxSwitchStartDependencies, switchPositionMembers } from "@/lib/hyrox-switch";
 import {
   HYROX_PATTERN_STATION_INDEX,
   detectStandardPatternProfile,
@@ -325,14 +325,10 @@ function SwitchSchedulePreview({ groups, compact = false }: { groups: HyroxSwitc
               <th className="px-2 py-1.5 text-xs font-bold leading-snug text-slate-800">
                 {group.name}
                 {(() => {
-                  const releasingGroup = rows.find((candidate) => candidate.id !== group.id && candidate.releaseJumper && candidate.releaseJumper === group.startJumper);
-                  const priorJumperUse = rows.slice(0, rows.indexOf(group)).reverse().find((candidate) => candidate.startJumper && candidate.startJumper === group.startJumper);
-                  return (
-                    <>
-                      {releasingGroup ? <span className="mt-0.5 block text-[10px] font-semibold leading-snug text-slate-500">Needs “{releasingGroup.name}” to release {group.startJumper}</span> : null}
-                      {priorJumperUse ? <span className="mt-0.5 block text-[10px] font-semibold leading-snug text-slate-500">{group.startJumper} first completes “{priorJumperUse.name}”</span> : null}
-                    </>
-                  );
+                  const dependencies = hyroxSwitchStartDependencies(group, rows);
+                  if (!dependencies.length) return null;
+                  const names = dependencies.map((dependency) => dependency.name.match(/^Group\s+\d+/)?.[0] || dependency.name).join(" + ");
+                  return <span className="mt-0.5 block text-[10px] font-semibold leading-snug text-slate-500">After {names} — {dependencies[0].jumper}</span>;
                 })()}
               </th>
               {Array.from({ length: maxP }, (_, i) => {
@@ -854,7 +850,7 @@ function TransitionReview({ summary, switchScheduleSupported = true, date }: { s
                       </ul>
                     </div>
                   )}
-                  <p className="mt-2 text-slate-600">Rows sharing a parallel-start separator begin together. Later rows begin only when jumper availability and simulated station coverage permit; there is no measured-minute estimate and no intentional global barrier. In segmented rows, the named starting jumper provides initial coverage and the final ordered jumper is the different person released by the final arrival.</p>
+                  <p className="mt-2 text-slate-600">Rows sharing a parallel-start separator begin together. Later rows begin only when jumper availability and simulated station coverage permit; there is no measured-minute estimate and no intentional global barrier. In segmented rows, the named starting jumper provides initial coverage and the final ordered jumper is the different person released by the final arrival. Start annotations use only stable serialized group references for actual jumper reuse; a cross-group release inside a simultaneous segmented exchange is not itself a start dependency.</p>
                   {noteParts.coverage && <p className="mt-2 rounded bg-white px-2 py-1.5 font-semibold leading-snug text-slate-700 ring-1 ring-slate-200">{noteParts.coverage}</p>}
                   <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-600">
                     {transition.assumptions.slice(0, 12).map((assumption, index) => <li key={`a-${index}`}>{assumption}</li>)}

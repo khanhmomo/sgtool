@@ -34,6 +34,7 @@ import {
   type HyroxWorkloadAnalysisResult,
 } from "@/lib/hyrox-workload";
 import { planHyroxTransition, type TransitionCompletenessReport } from "@/lib/hyrox-transition";
+import { stripHyroxSwitchSchedulingMetadata } from "@/lib/hyrox-switch";
 import {
   HYROX_PATTERN_STATION_INDEX,
   analyzeHyroxTransitionPattern,
@@ -2661,7 +2662,8 @@ export function generateHyroxRotation(event: RotationEvent, rawConfig: RotationC
     const day = workingByDate.get(date)!;
     const beforeGroups = JSON.parse(JSON.stringify(day.tactic.switchGroups || [])) as HyroxSwitchGroup[];
     const beforeNote = day.tactic.switchNote || "";
-    const unchangedSchedule = canon(beforeGroups) === canon(plan.switchGroups) && beforeNote === (plan.switchNote || "");
+    const operationalGroups = (groups: HyroxSwitchGroup[]) => groups.map(stripHyroxSwitchSchedulingMetadata);
+    const unchangedSchedule = canon(operationalGroups(beforeGroups)) === canon(operationalGroups(plan.switchGroups)) && beforeNote === (plan.switchNote || "");
     day.tactic.switchGroups = JSON.parse(JSON.stringify(plan.switchGroups)) as HyroxSwitchGroup[];
     if (plan.switchNote) day.tactic.switchNote = plan.switchNote;
     else delete day.tactic.switchNote;
@@ -2903,9 +2905,20 @@ export function rotationBasisFingerprint(event: RotationEvent, config: RotationC
   return fingerprintText(canon(basis));
 }
 
-/** Compare content while ignoring SG-02 private write metadata. */
+/** Compare operational content while ignoring SG-02 private write metadata and
+    generated dependency-stage provenance. The provenance is useful to Review and
+    validation but is not a photographer-visible schedule change by itself. */
 export function hyroxDayContentEqual(a: HyroxDayPlan, b: HyroxDayPlan): boolean {
-  return canonScopeContent(a) === canonScopeContent(b);
+  const operational = (day: HyroxDayPlan): HyroxDayPlan => ({
+    ...day,
+    tactic: day.tactic
+      ? {
+        ...day.tactic,
+        switchGroups: (day.tactic.switchGroups || []).map(stripHyroxSwitchSchedulingMetadata),
+      }
+      : day.tactic,
+  });
+  return canonScopeContent(operational(a)) === canonScopeContent(operational(b));
 }
 
 export const rotationCellKey = cellKey;
